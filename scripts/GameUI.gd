@@ -7,9 +7,10 @@ class_name GameUI
 ##   - 3D Start Menu with 5-friend selector (Kito, Carlos, Miguel, Joaquin, Cartes)
 ##   - In-game HUD with score/meters/speed, active Power-Up timer bar, shield badge & Pause button
 ##   - Pause overlay (Reanudar / Reiniciar / Salir al Menú Inicial)
-##   - Game Over overlay (score, meters, "¡NUEVO RÉCORD!" badge, Reintentar / Salir al Menú)
-##   - Animated "PRUEBA DE COLEGIO 7,0" notebook card with red circled 7,0
-##   - Unified Los Kaka's callout banner
+##   - "WASHED" Game Over overlay with rotating Los Kaka's quotes, score, record & CTA buttons
+##   - Pooled upper-HUD animated school exam sheets burst (2.6 s) for Grade 7 Power-Up
+##     (German/Spanish subjects centered top + red circled "7,0" top-right)
+##   - Unified Los Kaka's callout banner ("¡LA GORDA!", "¡ME DA UNA PORFA!", "Frau Claudia me llamo yo!")
 
 signal play_pressed
 signal character_changed(char_index: int)
@@ -20,23 +21,38 @@ signal exit_to_menu_pressed
 
 const SAVE_PATH: String = "user://save.cfg"
 
+## Alternating German / Spanish school subjects (first 3 guaranteed: Deutsch, Lenguaje, Mathematik).
+const EXAM_SUBJECTS: PackedStringArray = [
+	"Deutsch",
+	"Lenguaje",
+	"Mathematik",
+	"Historia",
+	"Geschichte",
+	"Ciencias",
+	"Biologie",
+]
 
-## Lightweight custom Control that renders notebook ruled lines, red margin, and a bold hand-circled "7,0".
+const EXAM_BURST_CARDS: int = 3
+const EXAM_BURST_DURATION: float = 2.6
+
+
+## Lightweight custom Control that renders ruled school-exam paper lines, red margin,
+## and a bold hand-drawn red circle in the top-right corner for the "7,0" grade.
 class GradeSevenSheetDrawer extends Control:
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
-		# Subtle notebook horizontal blue ruled lines
-		var line_col := Color(0.56, 0.74, 0.94, 0.55)
-		var y: float = 54.0
-		while y < rect.size.y - 14.0:
-			draw_line(Vector2(14.0, y), Vector2(rect.size.x - 14.0, y), line_col, 2.0, true)
-			y += 28.0
-		# Vertical red notebook margin line on left
-		draw_line(Vector2(38.0, 10.0), Vector2(38.0, rect.size.y - 10.0), Color(0.88, 0.34, 0.34, 0.55), 2.5, true)
-		# Thick red hand-drawn style circle around top-right "7,0" grade
-		var center := Vector2(rect.size.x - 74.0, 68.0)
-		draw_arc(center, 50.0, 0.0, TAU, 40, Color(0.88, 0.08, 0.10, 0.96), 6.0, true)
-		draw_arc(center + Vector2(2.0, -1.5), 46.5, 0.3, TAU - 0.15, 36, Color(0.88, 0.08, 0.10, 0.58), 3.0, true)
+		# Fine blue horizontal ruled exam lines
+		var line_col := Color(0.54, 0.72, 0.93, 0.56)
+		var y: float = 56.0
+		while y < rect.size.y - 12.0:
+			draw_line(Vector2(10.0, y), Vector2(rect.size.x - 10.0, y), line_col, 1.8, true)
+			y += 24.0
+		# Subtle vertical red margin rule on left
+		draw_line(Vector2(26.0, 8.0), Vector2(26.0, rect.size.y - 8.0), Color(0.88, 0.34, 0.34, 0.50), 2.0, true)
+		# Bold red hand-drawn circle at top-right enclosing the red "7,0" grade
+		var center := Vector2(rect.size.x - 46.0, 44.0)
+		draw_arc(center, 33.0, 0.0, TAU, 36, Color(0.90, 0.07, 0.09, 0.98), 5.0, true)
+		draw_arc(center + Vector2(1.8, -1.2), 30.0, 0.28, TAU - 0.14, 32, Color(0.90, 0.07, 0.09, 0.58), 2.5, true)
 
 
 var _selected_char_idx: int = 0
@@ -69,14 +85,18 @@ var _powerup_fill_style: StyleBoxFlat
 var _powerup_panel_style: StyleBoxFlat
 
 # Game Over controls
-var _go_subtitle_label: Label
+var _go_quote_label: Label
+var _go_char_label: Label
 var _go_record_badge: PanelContainer
 var _go_score_label: Label
 var _go_best_label: Label
+var _go_quote_rotation_idx: int = 0
 
-# Grade 7,0 animated card
-var _grade_card: PanelContainer
-var _grade_card_tween: Tween
+# Pooled Grade 7,0 school exam sheet burst controls (reused cleanly without re-instantiating)
+var _exam_burst_container: Control
+var _exam_card_pool: Array[Dictionary] = []
+var _exam_subject_cursor: int = 0
+var _exam_burst_active: bool = false
 
 # Unified callout banner
 var _callout_panel: PanelContainer
@@ -174,6 +194,7 @@ func show_menu() -> void:
 	_pause_root.visible = false
 	_gameover_root.visible = false
 	hide_grade_seven_card()
+	_hide_callout()
 	_refresh_record_labels()
 	_refresh_menu_character_card()
 
@@ -196,7 +217,7 @@ func show_pause() -> void:
 	_gameover_root.visible = false
 
 
-func show_game_over(score: int, distance_m: int, is_new_record: bool, crash_callout: String) -> void:
+func show_game_over(score: int, distance_m: int, is_new_record: bool, crash_callout: String = "") -> void:
 	if _menu_root == null:
 		return
 	_menu_root.visible = false
@@ -204,9 +225,16 @@ func show_game_over(score: int, distance_m: int, is_new_record: bool, crash_call
 	_pause_root.visible = false
 	_gameover_root.visible = true
 	hide_grade_seven_card()
+	_hide_callout()
+
+	var quote: String = crash_callout.strip_edges()
+	if quote == "" or quote.to_upper().contains("WASHED"):
+		quote = CharactersConfig.get_game_over_quote(_go_quote_rotation_idx)
+		_go_quote_rotation_idx += 1
 
 	var char_data: Dictionary = CharactersConfig.get_character(_selected_char_idx)
-	_go_subtitle_label.text = "%s · %s #%d" % [crash_callout, String(char_data["name"]), int(char_data["number"])]
+	_go_quote_label.text = quote
+	_go_char_label.text = "%s #%d" % [String(char_data["name"]), int(char_data["number"])]
 	_go_record_badge.visible = is_new_record
 	_go_score_label.text = "%d PTS   ·   %d m" % [score, distance_m]
 	_go_best_label.text = "RÉCORD: %d PTS · %d m" % [_best_score, _best_distance]
@@ -256,65 +284,136 @@ func show_callout(phrase: String, accent_color: Color = Color("#F5C542")) -> voi
 	_callout_panel.reset_size()
 
 	var vp_size: Vector2 = _get_viewport_size()
+	var safe_top: float = _get_safe_top_px()
 	var panel_size: Vector2 = _callout_panel.get_combined_minimum_size()
 	_callout_panel.size = panel_size
 	_callout_panel.pivot_offset = panel_size * 0.5
-	var base_y: float = vp_size.y * 0.23
+	# Place neatly below the exam-sheet burst when active so neither banner overlaps the other
+	var base_y: float = (safe_top + 496.0) if _exam_burst_active else (vp_size.y * 0.23)
 	_callout_panel.position = Vector2((vp_size.x - panel_size.x) * 0.5, base_y)
 	_callout_panel.scale = Vector2(0.35, 0.35)
 	_callout_panel.modulate = Color(1.0, 1.0, 1.0, 1.0)
 	_callout_panel.visible = true
 
+	var hold_s: float = 1.65 if phrase == "Frau Claudia me llamo yo!" else 0.85
 	_callout_tween = create_tween()
-	_callout_tween.tween_property(_callout_panel, "scale", Vector2(1.12, 1.12), 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_callout_tween.tween_property(_callout_panel, "scale", Vector2(1.10, 1.10), 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	_callout_tween.tween_property(_callout_panel, "scale", Vector2(1.0, 1.0), 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_callout_tween.tween_interval(0.75)
-	_callout_tween.tween_property(_callout_panel, "position:y", base_y - 36.0, 0.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_callout_tween.tween_interval(hold_s)
+	_callout_tween.tween_property(_callout_panel, "position:y", base_y - 34.0, 0.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	_callout_tween.parallel().tween_property(_callout_panel, "modulate:a", 0.0, 0.30).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	_callout_tween.tween_callback(func() -> void:
 		_callout_panel.visible = false
 	)
 
 
-func show_grade_seven_card(duration: float = 5.0) -> void:
-	if _grade_card == null:
+func _hide_callout() -> void:
+	if _callout_tween != null and _callout_tween.is_valid():
+		_callout_tween.kill()
+	if _callout_panel != null:
+		_callout_panel.visible = false
+
+
+## Triggers the pooled 2.6-second upper-HUD school exam sheet burst (3 fanned sheets alternating
+## German & Spanish subjects with a bold red circled "7,0" top-right). Safe to re-trigger cleanly.
+func show_grade_seven_exam_burst(duration: float = EXAM_BURST_DURATION) -> void:
+	if _exam_card_pool.is_empty():
 		return
-	if _grade_card_tween != null and _grade_card_tween.is_valid():
-		_grade_card_tween.kill()
 
+	# Cleanly kill any active tweens before restarting (zero orphan nodes)
+	hide_grade_seven_card()
+	_exam_burst_active = true
+	if _exam_burst_container != null:
+		_exam_burst_container.visible = true
+
+	var burst_dur: float = clampf(duration, 2.3, 2.8)
 	var vp_size: Vector2 = _get_viewport_size()
-	var card_w: float = 340.0
-	var card_h: float = 210.0
 	var safe_top: float = _get_safe_top_px()
-	_grade_card.size = Vector2(card_w, card_h)
-	_grade_card.pivot_offset = Vector2(card_w * 0.5, card_h * 0.5)
-	# Positioned in upper-right side area so it NEVER obstructs the 3 central track lanes
-	_grade_card.position = Vector2(vp_size.x - card_w - 28.0, safe_top + 126.0)
-	_grade_card.rotation_degrees = -14.0
-	_grade_card.scale = Vector2(0.18, 0.18)
-	_grade_card.modulate = Color(1.0, 1.0, 1.0, 1.0)
-	_grade_card.visible = true
 
-	var hold_t: float = maxf(0.6, duration - 0.72)
-	_grade_card_tween = create_tween()
-	_grade_card_tween.set_parallel(true)
-	_grade_card_tween.tween_property(_grade_card, "scale", Vector2(1.06, 1.06), 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_grade_card_tween.tween_property(_grade_card, "rotation_degrees", -5.5, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_grade_card_tween.chain().tween_property(_grade_card, "scale", Vector2(1.0, 1.0), 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_grade_card_tween.chain().tween_property(_grade_card, "rotation_degrees", -3.0, hold_t * 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_grade_card_tween.chain().tween_property(_grade_card, "rotation_degrees", -6.5, hold_t * 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_grade_card_tween.chain().tween_property(_grade_card, "scale", Vector2(0.75, 0.75), 0.30).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
-	_grade_card_tween.parallel().tween_property(_grade_card, "modulate:a", 0.0, 0.30).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	_grade_card_tween.chain().tween_callback(func() -> void:
-		_grade_card.visible = false
-	)
+	var card_w: float = clampf((vp_size.x - 84.0) / 3.0, 250.0, 324.0)
+	var card_h: float = 192.0
+	var gap: float = 16.0
+	var total_w: float = card_w * 3.0 + gap * 2.0
+	var start_x: float = (vp_size.x - total_w) * 0.5
+	var base_y: float = safe_top + 278.0
+
+	var target_rots: Array[float] = [-6.5, 1.2, 6.2]
+	var y_offsets: Array[float] = [10.0, -8.0, 12.0]
+	var staggers: Array[float] = [0.0, 0.13, 0.26]
+
+	for i in range(_exam_card_pool.size()):
+		var entry: Dictionary = _exam_card_pool[i]
+		var card: PanelContainer = entry["card"]
+		var subj_lbl: Label = entry["subject_label"]
+		var body_lbl: Label = entry["body_label"]
+
+		var subject_name: String = EXAM_SUBJECTS[posmod(_exam_subject_cursor, EXAM_SUBJECTS.size())]
+		_exam_subject_cursor += 1
+		subj_lbl.text = subject_name
+		var is_german: bool = subject_name in ["Deutsch", "Mathematik", "Geschichte", "Biologie"]
+		body_lbl.text = "Klassenarbeit · Sehr gut!\n+200 PTS" if is_german else "Prueba Escolar · ¡Crack!\n+200 PTS"
+
+		var target_pos := Vector2(start_x + float(i) * (card_w + gap), base_y + y_offsets[i])
+		var rot_a: float = target_rots[i]
+		var rot_b: float = rot_a + (2.6 if i % 2 == 0 else -2.6)
+
+		card.size = Vector2(card_w, card_h)
+		card.pivot_offset = Vector2(card_w * 0.5, card_h * 0.5)
+		card.position = target_pos + Vector2(0.0, -28.0)
+		card.rotation_degrees = rot_a - 10.0
+		card.scale = Vector2(0.18, 0.18)
+		card.modulate = Color(1.0, 1.0, 1.0, 0.0)
+		card.visible = true
+
+		var stagger: float = staggers[i]
+		var hold_t: float = maxf(0.55, burst_dur - stagger - 0.72)
+
+		var tw: Tween = create_tween()
+		entry["tween"] = tw
+		if stagger > 0.0:
+			tw.tween_interval(stagger)
+		tw.set_parallel(true)
+		tw.tween_property(card, "scale", Vector2(1.06, 1.06), 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(card, "position:y", target_pos.y, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(card, "rotation_degrees", rot_a, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(card, "modulate:a", 1.0, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+		tw.chain().tween_property(card, "scale", Vector2(1.0, 1.0), 0.10).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.chain().tween_property(card, "rotation_degrees", rot_b, hold_t * 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		tw.chain().tween_property(card, "rotation_degrees", rot_a, hold_t * 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+		tw.chain().set_parallel(true)
+		tw.tween_property(card, "position:y", target_pos.y - 26.0, 0.34).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		tw.tween_property(card, "scale", Vector2(0.82, 0.82), 0.34).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		tw.tween_property(card, "modulate:a", 0.0, 0.34).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+
+		var is_last: bool = (i == _exam_card_pool.size() - 1)
+		tw.chain().tween_callback(func() -> void:
+			card.visible = false
+			if is_last:
+				_exam_burst_active = false
+				if _exam_burst_container != null:
+					_exam_burst_container.visible = false
+		)
+
+
+## Backward-compatible wrapper calling the pooled school exam sheet burst.
+func show_grade_seven_card(duration: float = EXAM_BURST_DURATION) -> void:
+	show_grade_seven_exam_burst(duration)
 
 
 func hide_grade_seven_card() -> void:
-	if _grade_card_tween != null and _grade_card_tween.is_valid():
-		_grade_card_tween.kill()
-	if _grade_card != null:
-		_grade_card.visible = false
+	_exam_burst_active = false
+	for entry in _exam_card_pool:
+		var tw: Tween = entry.get("tween")
+		if tw != null and tw.is_valid():
+			tw.kill()
+		entry["tween"] = null
+		var card: PanelContainer = entry.get("card")
+		if card != null:
+			card.visible = false
+	if _exam_burst_container != null:
+		_exam_burst_container.visible = false
 
 
 # ==============================================================================
@@ -334,7 +433,7 @@ func _build_ui_hierarchy() -> void:
 	_build_hud_ui(safe_top)
 	_build_pause_ui()
 	_build_gameover_ui()
-	_build_grade_seven_card()
+	_build_grade_seven_exam_burst()
 	_build_callout_banner()
 
 
@@ -345,7 +444,7 @@ func _build_menu_ui(safe_top: float) -> void:
 	_menu_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root_control.add_child(_menu_root)
 
-	# Top Title + Record header (keeps center 3D hero runner completely unobstructed)
+	# Top Title + Record header (reads cleanly over open sky with backdrop billboard hidden)
 	var header_margin := MarginContainer.new()
 	header_margin.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	header_margin.offset_top = safe_top + 18.0
@@ -374,14 +473,14 @@ func _build_menu_ui(safe_top: float) -> void:
 	sub_lbl.text = "EDICIÓN LOS KAKA'S · BARÇA & VOLEY"
 	sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub_lbl.add_theme_font_size_override("font_size", 26)
-	sub_lbl.add_theme_color_override("font_color", Color(0.90, 0.95, 1.0, 0.95))
-	sub_lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.09, 0.18, 0.92))
-	sub_lbl.add_theme_constant_override("outline_size", 6)
+	sub_lbl.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0, 0.98))
+	sub_lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.09, 0.18, 0.94))
+	sub_lbl.add_theme_constant_override("outline_size", 7)
 	header_box.add_child(sub_lbl)
 
 	var rec_pill := PanelContainer.new()
 	rec_pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	rec_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.11, 0.22, 0.80), Color("#F5C542"), 20, 24, 10))
+	rec_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.11, 0.22, 0.84), Color("#F5C542"), 20, 24, 10))
 	header_box.add_child(rec_pill)
 
 	_menu_record_label = Label.new()
@@ -416,7 +515,7 @@ func _build_menu_ui(safe_top: float) -> void:
 
 	_char_accent_bar = ColorRect.new()
 	_char_accent_bar.custom_minimum_size = Vector2(0.0, 8.0)
-	_char_accent_bar.color = Color("#5A8FE0")
+	_char_accent_bar.color = Color("#004D98")
 	card_vbox.add_child(_char_accent_bar)
 
 	var row := HBoxContainer.new()
@@ -620,7 +719,7 @@ func _build_gameover_ui() -> void:
 	_gameover_root = ColorRect.new()
 	_gameover_root.name = "GameOverOverlay"
 	_gameover_root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_gameover_root.color = Color(0.04, 0.05, 0.10, 0.80)
+	_gameover_root.color = Color(0.04, 0.05, 0.10, 0.82)
 	_gameover_root.visible = false
 	_root_control.add_child(_gameover_root)
 
@@ -630,26 +729,40 @@ func _build_gameover_ui() -> void:
 
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(820.0, 0.0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.10, 0.18, 0.97), Color("#E84A4A"), 28, 42, 40))
+	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.10, 0.18, 0.97), Color("#E84A4A"), 28, 42, 38))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 20)
+	vbox.add_theme_constant_override("separation", 16)
 	card.add_child(vbox)
 
+	# Exact high-contrast main Game Over title: "WASHED"
 	var title := Label.new()
-	title.text = "GAME OVER"
+	title.name = "GameOverTitle"
+	title.text = "WASHED"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 58)
-	title.add_theme_color_override("font_color", Color("#F87171"))
+	title.add_theme_font_size_override("font_size", 76)
+	title.add_theme_color_override("font_color", Color("#FF4D4D"))
+	title.add_theme_color_override("font_outline_color", Color(0.03, 0.04, 0.08, 0.98))
+	title.add_theme_constant_override("outline_size", 12)
 	vbox.add_child(title)
 
-	_go_subtitle_label = Label.new()
-	_go_subtitle_label.text = "¡WASHED! · KITO #10"
-	_go_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_go_subtitle_label.add_theme_font_size_override("font_size", 32)
-	_go_subtitle_label.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0, 0.95))
-	vbox.add_child(_go_subtitle_label)
+	# Short rotating Los Kaka's quote directly below "WASHED"
+	_go_quote_label = Label.new()
+	_go_quote_label.name = "GameOverQuote"
+	_go_quote_label.text = "¡LA GORDA!"
+	_go_quote_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_go_quote_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_go_quote_label.add_theme_font_size_override("font_size", 32)
+	_go_quote_label.add_theme_color_override("font_color", Color("#FDE047"))
+	vbox.add_child(_go_quote_label)
+
+	_go_char_label = Label.new()
+	_go_char_label.text = "KITO #10"
+	_go_char_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_go_char_label.add_theme_font_size_override("font_size", 24)
+	_go_char_label.add_theme_color_override("font_color", Color(0.84, 0.90, 0.98, 0.90))
+	vbox.add_child(_go_char_label)
 
 	_go_record_badge = PanelContainer.new()
 	_go_record_badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -659,7 +772,7 @@ func _build_gameover_ui() -> void:
 
 	var rec_lbl := Label.new()
 	rec_lbl.text = "¡NUEVO RÉCORD!"
-	rec_lbl.add_theme_font_size_override("font_size", 32)
+	rec_lbl.add_theme_font_size_override("font_size", 30)
 	rec_lbl.add_theme_color_override("font_color", Color("#FEF08A"))
 	_go_record_badge.add_child(rec_lbl)
 
@@ -686,74 +799,103 @@ func _build_gameover_ui() -> void:
 	vbox.add_child(btn_menu)
 
 
-func _build_grade_seven_card() -> void:
-	_grade_card = PanelContainer.new()
-	_grade_card.name = "GradeSevenNotebookCard"
-	_grade_card.visible = false
-	_grade_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_grade_card.custom_minimum_size = Vector2(340.0, 210.0)
+## Pre-builds a lightweight pool of 3 school exam-sheet Control cards (reused on every Grade 7 pickup).
+func _build_grade_seven_exam_burst() -> void:
+	_exam_burst_container = Control.new()
+	_exam_burst_container.name = "GradeSevenExamBurst"
+	_exam_burst_container.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_exam_burst_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_exam_burst_container.visible = false
+	_root_control.add_child(_exam_burst_container)
 
-	var paper := StyleBoxFlat.new()
-	paper.bg_color = Color(0.985, 0.98, 0.955, 0.98)
-	paper.border_width_left = 3
-	paper.border_width_top = 3
-	paper.border_width_right = 3
-	paper.border_width_bottom = 3
-	paper.border_color = Color(0.72, 0.76, 0.84, 1.0)
-	paper.corner_radius_top_left = 10
-	paper.corner_radius_top_right = 10
-	paper.corner_radius_bottom_right = 10
-	paper.corner_radius_bottom_left = 10
-	paper.shadow_color = Color(0.0, 0.0, 0.0, 0.42)
-	paper.shadow_size = 14
-	paper.shadow_offset = Vector2(4.0, 8.0)
-	_grade_card.add_theme_stylebox_override("panel", paper)
+	_exam_card_pool.clear()
+	for i in range(EXAM_BURST_CARDS):
+		var card := PanelContainer.new()
+		card.name = "ExamSheetCard_%d" % i
+		card.visible = false
+		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.custom_minimum_size = Vector2(280.0, 192.0)
 
-	var sheet := Control.new()
-	sheet.custom_minimum_size = Vector2(334.0, 204.0)
-	sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_grade_card.add_child(sheet)
+		var paper := StyleBoxFlat.new()
+		paper.bg_color = Color(0.99, 0.982, 0.945, 0.98)
+		paper.border_width_left = 2
+		paper.border_width_top = 2
+		paper.border_width_right = 2
+		paper.border_width_bottom = 2
+		paper.border_color = Color(0.70, 0.74, 0.82, 1.0)
+		paper.corner_radius_top_left = 8
+		paper.corner_radius_top_right = 8
+		paper.corner_radius_bottom_right = 8
+		paper.corner_radius_bottom_left = 8
+		paper.shadow_color = Color(0.0, 0.0, 0.0, 0.38)
+		paper.shadow_size = 12
+		paper.shadow_offset = Vector2(3.0, 6.0)
+		card.add_theme_stylebox_override("panel", paper)
 
-	var drawer := GradeSevenSheetDrawer.new()
-	drawer.set_anchors_preset(Control.PRESET_FULL_RECT)
-	drawer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sheet.add_child(drawer)
+		var sheet := Control.new()
+		sheet.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(sheet)
 
-	var header := Label.new()
-	header.text = "PRUEBA · LOS KAKA'S"
-	header.position = Vector2(46.0, 16.0)
-	header.add_theme_font_size_override("font_size", 19)
-	header.add_theme_color_override("font_color", Color(0.10, 0.16, 0.30, 1.0))
-	sheet.add_child(header)
+		var drawer := GradeSevenSheetDrawer.new()
+		drawer.set_anchors_preset(Control.PRESET_FULL_RECT)
+		drawer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sheet.add_child(drawer)
 
-	var sub_note := Label.new()
-	sub_note.text = "1) Fútbol Barça ... OK\n2) Voley & Pizza .. OK\n¡PURO CRACK!"
-	sub_note.position = Vector2(48.0, 62.0)
-	sub_note.add_theme_font_size_override("font_size", 18)
-	sub_note.add_theme_color_override("font_color", Color(0.18, 0.28, 0.48, 0.92))
-	sheet.add_child(sub_note)
+		# Top-center subject title (Deutsch / Lenguaje / Mathematik / Historia / Geschichte / Ciencias / Biologie)
+		var subject_lbl := Label.new()
+		subject_lbl.name = "SubjectLabel"
+		subject_lbl.text = EXAM_SUBJECTS[i % EXAM_SUBJECTS.size()]
+		subject_lbl.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		subject_lbl.offset_left = 28.0
+		subject_lbl.offset_right = -82.0
+		subject_lbl.offset_top = 12.0
+		subject_lbl.offset_bottom = 48.0
+		subject_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		subject_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		subject_lbl.add_theme_font_size_override("font_size", 25)
+		subject_lbl.add_theme_color_override("font_color", Color(0.08, 0.14, 0.28, 1.0))
+		sheet.add_child(subject_lbl)
 
-	# Big red "7,0" inside the red circle top-right
-	var grade_lbl := Label.new()
-	grade_lbl.text = "7,0"
-	grade_lbl.position = Vector2(214.0, 32.0)
-	grade_lbl.custom_minimum_size = Vector2(92.0, 72.0)
-	grade_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	grade_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	grade_lbl.add_theme_font_size_override("font_size", 50)
-	grade_lbl.add_theme_color_override("font_color", Color(0.88, 0.08, 0.10, 1.0))
-	grade_lbl.add_theme_color_override("font_outline_color", Color(1.0, 0.96, 0.92, 0.95))
-	grade_lbl.add_theme_constant_override("outline_size", 4)
-	sheet.add_child(grade_lbl)
+		# Top-right bold red "7,0" centered inside the hand-drawn red circle
+		var grade_lbl := Label.new()
+		grade_lbl.name = "GradeSevenLabel"
+		grade_lbl.text = "7,0"
+		grade_lbl.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		grade_lbl.offset_left = -82.0
+		grade_lbl.offset_right = -10.0
+		grade_lbl.offset_top = 18.0
+		grade_lbl.offset_bottom = 70.0
+		grade_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		grade_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		grade_lbl.add_theme_font_size_override("font_size", 32)
+		grade_lbl.add_theme_color_override("font_color", Color(0.88, 0.06, 0.08, 1.0))
+		grade_lbl.add_theme_color_override("font_outline_color", Color(1.0, 0.97, 0.94, 0.95))
+		grade_lbl.add_theme_constant_override("outline_size", 3)
+		sheet.add_child(grade_lbl)
 
-	var bonus_lbl := Label.new()
-	bonus_lbl.text = "+200 PTS · LLUVIA DE MONEDAS"
-	bonus_lbl.position = Vector2(46.0, 166.0)
-	bonus_lbl.add_theme_font_size_override("font_size", 16)
-	bonus_lbl.add_theme_color_override("font_color", Color(0.76, 0.45, 0.02, 1.0))
-	sheet.add_child(bonus_lbl)
+		# Neat exam body notes on ruled lines
+		var body_lbl := Label.new()
+		body_lbl.name = "ExamBodyLabel"
+		body_lbl.text = "Prueba Escolar · ¡Crack!\n+200 PTS"
+		body_lbl.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		body_lbl.offset_left = 34.0
+		body_lbl.offset_right = -14.0
+		body_lbl.offset_top = -112.0
+		body_lbl.offset_bottom = -14.0
+		body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		body_lbl.add_theme_font_size_override("font_size", 17)
+		body_lbl.add_theme_color_override("font_color", Color(0.18, 0.28, 0.48, 0.90))
+		sheet.add_child(body_lbl)
 
-	_root_control.add_child(_grade_card)
+		_exam_burst_container.add_child(card)
+		_exam_card_pool.append({
+			"card": card,
+			"subject_label": subject_lbl,
+			"grade_label": grade_lbl,
+			"body_label": body_lbl,
+			"tween": null,
+		})
 
 
 func _build_callout_banner() -> void:
@@ -766,7 +908,7 @@ func _build_callout_banner() -> void:
 
 	_callout_label = Label.new()
 	_callout_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_callout_label.add_theme_font_size_override("font_size", 42)
+	_callout_label.add_theme_font_size_override("font_size", 40)
 	_callout_label.add_theme_color_override("font_color", Color("#FDE047"))
 	_callout_label.add_theme_color_override("font_outline_color", Color(0.04, 0.06, 0.12, 0.98))
 	_callout_label.add_theme_constant_override("outline_size", 8)

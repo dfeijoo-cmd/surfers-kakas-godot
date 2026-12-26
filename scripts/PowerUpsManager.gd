@@ -95,10 +95,12 @@ var _spawn_counter: int = 0
 var _active_type: int = PowerUpType.NONE
 var _active_time_remaining: float = 0.0
 var _active_duration: float = 0.0
+var _fire_fade_tween: Tween
 
 var _seven_coins_spawned: int = 0
 var _seven_points_awarded: int = 0
 var _seven_spawn_accum: float = 0.0
+var _grade_seven_pickup_count: int = 0
 
 
 func _ready() -> void:
@@ -129,7 +131,7 @@ func _ready() -> void:
 func set_playing(playing: bool) -> void:
 	_is_playing = playing
 	if not playing:
-		_deactivate_active_powerup(false)
+		_deactivate_active_powerup(false, false)
 		_clear_pickups()
 		_clear_coins()
 
@@ -149,7 +151,8 @@ func set_paused(paused: bool) -> void:
 func reset_for_new_run() -> void:
 	_is_paused = false
 	_is_playing = true
-	_deactivate_active_powerup(false)
+	_grade_seven_pickup_count = 0
+	_deactivate_active_powerup(false, false)
 	_clear_pickups()
 	_clear_coins()
 	_next_spawn_distance = 142.0
@@ -225,7 +228,8 @@ func _process(delta: float) -> void:
 		_active_time_remaining -= delta
 		_update_active_vfx(delta)
 		if _active_time_remaining <= 0.0:
-			_deactivate_active_powerup(true)
+			var was_fire: bool = (_active_type == PowerUpType.FIRE)
+			_deactivate_active_powerup(true, was_fire)
 
 	# 2. Spawn balanced power-ups every ~140-200 m
 	var dist_m: float = _world_builder.get_distance_traveled() if _world_builder != null else 0.0
@@ -276,12 +280,34 @@ func _process(delta: float) -> void:
 
 
 func activate_powerup(ptype: int) -> void:
-	_deactivate_active_powerup(false)
+	# Refreshing Fire while already active resets duration cleanly without stacking speed!
+	if ptype == PowerUpType.FIRE and _active_type == PowerUpType.FIRE:
+		if _fire_fade_tween != null and _fire_fade_tween.is_valid():
+			_fire_fade_tween.kill()
+		_active_duration = FIRE_DURATION
+		_active_time_remaining = FIRE_DURATION
+		if _fire_vfx_root != null:
+			_fire_vfx_root.visible = true
+			_fire_flames_gpu.emitting = true
+			_fire_embers_gpu.emitting = true
+			_fire_feet_gpu.emitting = true
+			_fire_light.visible = true
+			_fire_light.light_energy = 4.0
+		if _runner != null:
+			_runner.on_fire_powerup_started()
+		Input.vibrate_handheld(45)
+		if _game_ui != null:
+			_game_ui.show_callout("¡EN LLAMAS!", Color("#FF7A1A"))
+		return
+
+	_deactivate_active_powerup(false, false)
 	_active_type = ptype
 	Input.vibrate_handheld(45)
 
 	match ptype:
 		PowerUpType.FIRE:
+			if _fire_fade_tween != null and _fire_fade_tween.is_valid():
+				_fire_fade_tween.kill()
 			_active_duration = FIRE_DURATION
 			_active_time_remaining = FIRE_DURATION
 			if _fire_vfx_root != null:
@@ -294,6 +320,8 @@ func activate_powerup(ptype: int) -> void:
 				_fire_feet_gpu.emitting = true
 				_fire_light.visible = true
 				_fire_light.light_energy = 4.0
+			if _runner != null:
+				_runner.on_fire_powerup_started()
 			if _game_ui != null:
 				_game_ui.show_callout("¡EN LLAMAS!", Color("#FF7A1A"))
 
@@ -324,12 +352,15 @@ func activate_powerup(ptype: int) -> void:
 				_seven_light.visible = true
 				_seven_light.light_energy = 2.6
 			if _game_ui != null:
-				_game_ui.show_callout("¡UN 7,0! ¡PURO CRACK!", Color("#F5C542"))
-				_game_ui.show_grade_seven_card(GRADE_SEVEN_DURATION)
+				var seven_quote: String = CharactersConfig.get_grade_seven_quote(_grade_seven_pickup_count)
+				_grade_seven_pickup_count += 1
+				_game_ui.show_grade_seven_exam_burst()
+				_game_ui.show_callout(seven_quote, Color("#F5C542"))
 
 
-func _deactivate_active_powerup(award_remaining_seven: bool) -> void:
-	if _active_type == PowerUpType.GRADE_SEVEN and award_remaining_seven:
+func _deactivate_active_powerup(award_remaining_seven: bool, smooth_fire_fade: bool = false) -> void:
+	var prev_type: int = _active_type
+	if prev_type == PowerUpType.GRADE_SEVEN and award_remaining_seven:
 		var leftover: int = GRADE_SEVEN_TOTAL_POINTS - _seven_points_awarded
 		if leftover > 0 and _collectibles != null:
 			_seven_points_awarded += leftover
@@ -339,12 +370,32 @@ func _deactivate_active_powerup(award_remaining_seven: bool) -> void:
 	_active_time_remaining = 0.0
 	_active_duration = 0.0
 
+	if _fire_fade_tween != null and _fire_fade_tween.is_valid():
+		_fire_fade_tween.kill()
+
 	if _fire_vfx_root != null:
 		_fire_flames_gpu.emitting = false
 		_fire_embers_gpu.emitting = false
 		_fire_feet_gpu.emitting = false
-		_fire_light.visible = false
-		_fire_vfx_root.visible = false
+		if smooth_fire_fade and prev_type == PowerUpType.FIRE and _fire_light != null:
+			_fire_fade_tween = create_tween()
+			_fire_fade_tween.tween_property(_fire_light, "light_energy", 0.0, 0.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			_fire_fade_tween.tween_callback(func() -> void:
+				if not is_fire_active():
+					if _fire_light != null:
+						_fire_light.light_energy = 0.0
+						_fire_light.visible = false
+					if _fire_vfx_root != null:
+						_fire_vfx_root.visible = false
+			)
+		else:
+			if _fire_light != null:
+				_fire_light.light_energy = 0.0
+				_fire_light.visible = false
+			_fire_vfx_root.visible = false
+
+	if prev_type == PowerUpType.FIRE and _runner != null:
+		_runner.on_fire_powerup_ended(smooth_fire_fade)
 
 	if _ice_vfx_root != null:
 		_ice_mist_gpu.emitting = false

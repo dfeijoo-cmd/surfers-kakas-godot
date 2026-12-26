@@ -78,6 +78,12 @@ directional_shadow_mode = 2
 directional_shadow_blend_splits = true
 directional_shadow_max_distance = 130.0
 
+[node name="MenuFrontFillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.913812, -0.111037, 0.390567, 0, 0.961901, 0.273397, -0.406138, 0.249833, -0.878775, 0, 12, -8)
+light_color = Color(1, 0.956863, 0.901961, 1)
+light_energy = 1.08
+shadow_enabled = false
+
 [node name="ReflectionProbe" type="ReflectionProbe" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 11, -36)
 update_mode = 0
@@ -101,6 +107,7 @@ reflection_probe_path = NodePath("../ReflectionProbe")
 collectibles_path = NodePath("../CollectiblesManager")
 power_ups_manager_path = NodePath("../PowerUpsManager")
 game_ui_path = NodePath("../HUD")
+menu_fill_light_path = NodePath("../MenuFrontFillLight")
 
 [node name="CollectiblesManager" type="Node3D" parent="."]
 script = ExtResource("5_collectibles")
