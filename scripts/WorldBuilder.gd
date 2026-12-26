@@ -8,7 +8,7 @@ class_name WorldBuilder
 
 const LANE_WIDTH: float = 3.0
 const SEGMENT_LENGTH: float = 40.0
-const SEGMENT_COUNT: int = 8
+const SEGMENT_COUNT: int = 9
 const DECK_WIDTH: float = 11.6
 const AVENUE_Y: float = -9.0
 const TRAIN_WIDTH: float = 2.34
@@ -16,7 +16,7 @@ const TRAIN_HEIGHT: float = 3.25
 const TRAIN_CAR_LENGTH: float = 15.0
 const RAMP_LENGTH: float = 7.0
 
-@export var scroll_speed: float = 16.5
+@export var scroll_speed: float = 18.0
 @export var reflection_probe_path: NodePath = NodePath("../ReflectionProbe")
 
 var _segments: Array[Node3D] = []
@@ -96,6 +96,14 @@ func get_distance_traveled() -> float:
 	return _distance_traveled
 
 
+func get_scroll_speed() -> float:
+	return scroll_speed
+
+
+func set_scroll_speed(new_speed: float) -> void:
+	scroll_speed = new_speed
+
+
 ## Returns the walkable surface height (0.0 for viaduct deck, 0..3.25 for ramps, 3.25 for train roofs)
 ## at a given horizontal (x, z) position and current runner height.
 func get_support_height(runner_x: float, runner_z: float, current_y: float) -> float:
@@ -130,7 +138,9 @@ func get_support_height(runner_x: float, runner_z: float, current_y: float) -> f
 func _trigger_reflection_probe_bake() -> void:
 	var probe: ReflectionProbe = get_node_or_null(reflection_probe_path) as ReflectionProbe
 	if probe != null:
+		probe.interior = false
 		probe.box_projection = true
+		probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
 		probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
 		_probe_refresh_frames = 3
 
@@ -148,8 +158,8 @@ func _make_pbr_mat(
 	uv_scale: Vector3,
 	metallic: float,
 	roughness: float,
-	normal_scale: float = 1.0,
-	triplanar: bool = false
+	normal_scale: float = 1.1,
+	triplanar: bool = true
 ) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = tint
@@ -166,81 +176,103 @@ func _make_pbr_mat(
 	mat.roughness = roughness
 	mat.uv1_scale = uv_scale
 	mat.uv1_triplanar = triplanar
+	mat.uv1_world_triplanar = false
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return mat
 
 
 func _init_materials() -> void:
+	# Concrete & viaduct deck (meter-proportional local triplanar prevents stretching)
 	_materials["concrete_deck"] = _make_pbr_mat(
-		"concrete", Color(0.76, 0.78, 0.81), Vector3(3.0, 10.0, 1.0), 0.04, 0.88, 0.85
+		"concrete", Color(0.80, 0.80, 0.78), Vector3(0.18, 0.18, 0.18), 0.04, 0.82, 1.05, true
 	)
 	_materials["concrete_pier"] = _make_pbr_mat(
-		"concrete", Color(0.60, 0.63, 0.68), Vector3(2.0, 3.0, 2.0), 0.05, 0.90, 0.95, true
+		"concrete", Color(0.68, 0.69, 0.71), Vector3(0.22, 0.22, 0.22), 0.04, 0.86, 1.15, true
 	)
 	_materials["concrete_parapet"] = _make_pbr_mat(
-		"concrete", Color(0.68, 0.71, 0.75), Vector3(1.0, 1.0, 10.0), 0.06, 0.84, 0.75
+		"concrete", Color(0.76, 0.77, 0.78), Vector3(0.25, 0.25, 0.25), 0.05, 0.80, 1.0, true
 	)
+	_materials["concrete_plinth"] = _make_pbr_mat(
+		"concrete", Color(0.62, 0.63, 0.65), Vector3(0.45, 0.45, 0.45), 0.03, 0.88, 1.2, true
+	)
+	_materials["concrete_facade_light"] = _make_pbr_mat(
+		"concrete", Color(0.78, 0.79, 0.77), Vector3(0.14, 0.14, 0.14), 0.03, 0.80, 1.05, true
+	)
+	# Natural sunlit asphalt/ballast (not charcoal)
 	_materials["asphalt"] = _make_pbr_mat(
-		"asphalt", Color(0.45, 0.47, 0.52), Vector3(12.0, 10.0, 1.0), 0.05, 0.84, 0.90
+		"asphalt", Color(0.54, 0.55, 0.57), Vector3(0.14, 0.14, 0.14), 0.03, 0.78, 1.15, true
 	)
 	_materials["rail_steel"] = _make_pbr_mat(
-		"metal", Color(0.24, 0.27, 0.32), Vector3(1.0, 16.0, 1.0), 0.88, 0.28, 0.45
+		"metal", Color(0.58, 0.61, 0.65), Vector3(0.60, 0.60, 0.60), 0.88, 0.24, 1.0, true
 	)
 	_materials["sleeper"] = _make_pbr_mat(
-		"concrete", Color(0.32, 0.31, 0.33), Vector3(1.0, 1.0, 1.0), 0.05, 0.92, 0.65
+		"concrete", Color(0.48, 0.46, 0.44), Vector3(0.50, 0.50, 0.50), 0.03, 0.88, 1.1, true
 	)
+	# Trains: balanced sunlit metallic steel contrast
 	_materials["train_gunmetal"] = _make_pbr_mat(
-		"metal", Color(0.22, 0.25, 0.30), Vector3(3.0, 1.5, 1.0), 0.82, 0.28, 0.45, true
+		"metal", Color(0.46, 0.49, 0.54), Vector3(0.30, 0.30, 0.30), 0.78, 0.28, 1.0, true
 	)
 	_materials["train_roof"] = _make_pbr_mat(
-		"metal", Color(0.32, 0.35, 0.40), Vector3(2.0, 6.0, 1.0), 0.72, 0.38, 0.55
+		"metal", Color(0.55, 0.58, 0.62), Vector3(0.25, 0.25, 0.25), 0.68, 0.34, 1.05, true
 	)
+	# Industrial galvanized gantry steel (#5C646E)
 	_materials["gantry_steel"] = _make_pbr_mat(
-		"metal", Color(0.16, 0.19, 0.24), Vector3(2.0, 2.0, 2.0), 0.84, 0.32, 0.40, true
+		"metal", Color(0.361, 0.392, 0.431), Vector3(0.45, 0.45, 0.45), 0.82, 0.34, 1.1, true
+	)
+	_materials["gantry_steel_dark"] = _make_pbr_mat(
+		"metal", Color(0.24, 0.27, 0.31), Vector3(0.45, 0.45, 0.45), 0.80, 0.38, 1.05, true
 	)
 
-	# Architectural brick variants for skyscrapers
+	# Architectural brick & concrete facade variants for skyscrapers
 	_materials["brick_warm"] = _make_pbr_mat(
-		"brick", Color(0.76, 0.56, 0.48), Vector3(0.22, 0.22, 0.22), 0.04, 0.86, 1.05, true
+		"brick", Color(0.84, 0.62, 0.50), Vector3(0.18, 0.18, 0.18), 0.03, 0.84, 1.25, true
 	)
 	_materials["brick_dark"] = _make_pbr_mat(
-		"brick", Color(0.46, 0.42, 0.44), Vector3(0.22, 0.22, 0.22), 0.05, 0.88, 1.05, true
+		"brick", Color(0.58, 0.54, 0.52), Vector3(0.18, 0.18, 0.18), 0.04, 0.86, 1.20, true
 	)
 	_materials["brick_sand"] = _make_pbr_mat(
-		"brick", Color(0.74, 0.68, 0.60), Vector3(0.22, 0.22, 0.22), 0.04, 0.85, 0.95, true
+		"brick", Color(0.82, 0.75, 0.65), Vector3(0.18, 0.18, 0.18), 0.03, 0.82, 1.15, true
 	)
 
-	# Dark reflective glass for windshields & skyscraper curtain walls
+	# Reflective dark curtain-wall glass (#1B2838) reflecting the bright daytime sky
 	var glass := StandardMaterial3D.new()
-	glass.albedo_color = Color(0.05, 0.08, 0.13)
-	glass.metallic = 0.90
-	glass.roughness = 0.08
+	glass.albedo_color = Color(0.106, 0.157, 0.220)
+	glass.metallic = 0.65
+	glass.roughness = 0.12
 	glass.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_materials["glass_dark"] = glass
 
-	# Blaugrana train & billboard livery paints
-	_materials["blaugrana_blue"] = _make_solid_mat(Color(0.0, 0.30, 0.60), 0.58, 0.24)
-	_materials["blaugrana_garnet"] = _make_solid_mat(Color(0.65, 0.0, 0.27), 0.58, 0.24)
-	_materials["blaugrana_gold"] = _make_solid_mat(Color(0.93, 0.73, 0.0), 0.70, 0.22)
-	_materials["road_stripe"] = _make_solid_mat(Color(0.86, 0.86, 0.84), 0.0, 0.80)
-	_materials["hazard_yellow"] = _make_solid_mat(Color(0.92, 0.72, 0.10), 0.25, 0.45)
-	_materials["billboard_back"] = _make_solid_mat(Color(0.04, 0.06, 0.11), 0.35, 0.42)
-	_materials["wheel_rubber"] = _make_solid_mat(Color(0.08, 0.08, 0.09), 0.05, 0.85)
+	# Realistic painted/livery finishes for trains & markings
+	_materials["blaugrana_blue"] = _make_solid_mat(Color(0.05, 0.30, 0.62), 0.48, 0.28)
+	_materials["blaugrana_garnet"] = _make_solid_mat(Color(0.62, 0.06, 0.24), 0.48, 0.28)
+	_materials["blaugrana_gold"] = _make_solid_mat(Color(0.90, 0.71, 0.12), 0.58, 0.26)
+	_materials["road_stripe"] = _make_solid_mat(Color(0.88, 0.88, 0.85), 0.0, 0.78)
+	_materials["hazard_yellow"] = _make_solid_mat(Color(0.86, 0.68, 0.14), 0.08, 0.56)
+	_materials["wheel_rubber"] = _make_solid_mat(Color(0.13, 0.13, 0.14), 0.04, 0.86)
+	_materials["insulator_ceramic"] = _make_solid_mat(Color(0.42, 0.32, 0.26), 0.06, 0.32)
 
-	# HDR emissives (energy > 1.25 threshold so only LEDs and neon edges bloom)
-	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.96, 0.86), 3.4)
-	_materials["taillight_hdr"] = _make_emissive_mat(Color(1.0, 0.12, 0.08), 3.0)
-	_materials["neon_blue_hdr"] = _make_emissive_mat(Color(0.08, 0.52, 1.0), 2.4)
-	_materials["neon_garnet_hdr"] = _make_emissive_mat(Color(1.0, 0.08, 0.38), 2.4)
-	_materials["neon_gold_hdr"] = _make_emissive_mat(Color(1.0, 0.82, 0.12), 2.3)
-	_materials["window_warm_hdr"] = _make_emissive_mat(Color(1.0, 0.84, 0.55), 1.45)
+	# Realistic urban signage housings & printed canvas/sheet metal faces
+	_materials["billboard_back"] = _make_pbr_mat(
+		"metal", Color(0.30, 0.33, 0.37), Vector3(0.40, 0.40, 0.40), 0.78, 0.40, 1.0, true
+	)
+	_materials["fixture_lamp_off"] = _make_solid_mat(Color(0.72, 0.75, 0.78), 0.45, 0.26)
+	_materials["sign_face_railway"] = _make_sign_face_mat(Color(0.10, 0.19, 0.31), 0.0)
+	_materials["sign_face_blaugrana_blue"] = _make_sign_face_mat(Color(0.06, 0.25, 0.50), 0.14)
+	_materials["sign_face_blaugrana_garnet"] = _make_sign_face_mat(Color(0.48, 0.08, 0.20), 0.14)
+	_materials["sign_face_dark_slate"] = _make_sign_face_mat(Color(0.14, 0.18, 0.24), 0.12)
+
+	# Subtle daylight window glass & vehicle lights (controlled HDR for ACES 1.35 threshold)
+	_materials["window_accent"] = _make_solid_mat(Color(0.32, 0.40, 0.50), 0.72, 0.16)
+	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.96, 0.86), 2.1)
+	_materials["taillight_hdr"] = _make_emissive_mat(Color(0.95, 0.14, 0.10), 1.9)
+	_materials["dest_led_amber"] = _make_emissive_mat(Color(1.0, 0.78, 0.18), 1.45)
 
 	# Metallic traffic car paints
-	_materials["car_silver"] = _make_solid_mat(Color(0.72, 0.75, 0.80), 0.82, 0.22)
-	_materials["car_red"] = _make_solid_mat(Color(0.75, 0.12, 0.14), 0.76, 0.24)
-	_materials["car_blue"] = _make_solid_mat(Color(0.10, 0.32, 0.72), 0.78, 0.22)
-	_materials["car_dark"] = _make_solid_mat(Color(0.14, 0.16, 0.20), 0.80, 0.24)
-	_materials["car_taxi"] = _make_solid_mat(Color(0.92, 0.74, 0.10), 0.55, 0.28)
+	_materials["car_silver"] = _make_solid_mat(Color(0.74, 0.77, 0.81), 0.78, 0.24)
+	_materials["car_red"] = _make_solid_mat(Color(0.76, 0.15, 0.16), 0.72, 0.26)
+	_materials["car_blue"] = _make_solid_mat(Color(0.14, 0.36, 0.72), 0.74, 0.24)
+	_materials["car_dark"] = _make_solid_mat(Color(0.20, 0.23, 0.27), 0.74, 0.26)
+	_materials["car_taxi"] = _make_solid_mat(Color(0.90, 0.72, 0.14), 0.48, 0.30)
 
 
 func _make_solid_mat(color: Color, metallic: float, roughness: float) -> StandardMaterial3D:
@@ -248,6 +280,19 @@ func _make_solid_mat(color: Color, metallic: float, roughness: float) -> Standar
 	mat.albedo_color = color
 	mat.metallic = metallic
 	mat.roughness = roughness
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	return mat
+
+
+func _make_sign_face_mat(color: Color, emission_energy: float) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.metallic = 0.08
+	mat.roughness = 0.42
+	if emission_energy > 0.0:
+		mat.emission_enabled = true
+		mat.emission = color
+		mat.emission_energy_multiplier = minf(emission_energy, 0.25)
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return mat
 
@@ -274,8 +319,10 @@ func _init_shared_meshes() -> void:
 	_meshes["avenue"] = _box(Vector3(62.0, 0.4, SEGMENT_LENGTH))
 	_meshes["sidewalk"] = _box(Vector3(5.0, 0.35, SEGMENT_LENGTH))
 	_meshes["road_dash"] = _box(Vector3(0.22, 0.04, 4.2))
-	_meshes["gantry_post"] = _box(Vector3(0.36, 6.8, 0.36))
-	_meshes["gantry_beam"] = _box(Vector3(DECK_WIDTH + 0.6, 0.45, 0.42))
+	_meshes["gantry_post_thin"] = _box(Vector3(0.18, 6.2, 0.18))
+	_meshes["gantry_chord"] = _box(Vector3(DECK_WIDTH + 0.5, 0.18, 0.18))
+	_meshes["gantry_plinth"] = _box(Vector3(0.84, 1.15, 1.05))
+	_meshes["gantry_baseplate"] = _box(Vector3(0.62, 0.08, 0.86))
 
 
 func _box(size: Vector3) -> BoxMesh:
@@ -346,78 +393,138 @@ func _build_segment(idx: int) -> Node3D:
 			for dz_mark in [-14.0, -4.0, 6.0, 16.0]:
 				_add_mesh(seg, _meshes["road_dash"], _materials["road_stripe"], Vector3(lane_x, AVENUE_Y + 0.02, dz_mark))
 
-	# 5. Overhead steel catenary gantry + hero billboard on key segments
-	_add_mesh(seg, _meshes["gantry_post"], _materials["gantry_steel"], Vector3(-DECK_WIDTH * 0.5 + 0.1, 3.4, -6.0))
-	_add_mesh(seg, _meshes["gantry_post"], _materials["gantry_steel"], Vector3(DECK_WIDTH * 0.5 - 0.1, 3.4, -6.0))
-	_add_mesh(seg, _meshes["gantry_beam"], _materials["gantry_steel"], Vector3(0.0, 6.65, -6.0))
-	# Subtle overhead LED lamps on gantry
-	for lx_lamp in [-3.2, 0.0, 3.2]:
-		_add_mesh(
-			seg,
-			_box(Vector3(0.65, 0.10, 0.22)),
-			_materials["headlight_hdr"],
-			Vector3(lx_lamp, 6.38, -6.0)
-		)
+	# 5. Overhead galvanized steel truss gantry spaced every 120 m (SEGMENT_COUNT=9, idx 1/4/7)
+	if idx % 3 == 1:
+		var gantry := _build_railway_gantry(idx)
+		gantry.position = Vector3(0.0, 0.0, -6.0)
+		seg.add_child(gantry)
 
-	if idx % 2 == 1:
-		var gantry_sign := _create_billboard(
-			"SURFERS KAKA'S EDITION",
-			Vector2(10.4, 1.65),
-			Color(1.0, 0.94, 0.72),
-			_materials["neon_gold_hdr"],
-			_materials["neon_blue_hdr"],
-			96
-		)
-		gantry_sign.position = Vector3(0.0, 7.65, -5.75)
-		seg.add_child(gantry_sign)
-
-	# 6. Flanking architectural skyscrapers with brick PBR, concrete relief, & reflective glass
+	# 6. Flanking architectural skyscrapers (brick/concrete PBR + reflective glass + anchored billboards)
 	_populate_skyline(seg, idx)
-
-	# 7. Iconic neon facade billboards ("VISCA EL BARÇA", "LOS KAKA'S", "SURFERS KAKA'S EDITION")
-	if idx == 1 or idx == 4 or idx == 7:
-		var barca_sign := _create_billboard(
-			"VISCA EL BARÇA",
-			Vector2(10.8, 2.5),
-			Color(1.0, 0.88, 0.25),
-			_materials["neon_garnet_hdr"],
-			_materials["neon_blue_hdr"],
-			112
-		)
-		barca_sign.position = Vector3(-18.2, 10.8, -14.0)
-		barca_sign.rotation_degrees = Vector3(0.0, 26.0, 0.0)
-		seg.add_child(barca_sign)
-
-		var kakas_sign := _create_billboard(
-			"LOS KAKA'S",
-			Vector2(9.2, 2.3),
-			Color(1.0, 0.96, 0.82),
-			_materials["neon_gold_hdr"],
-			_materials["neon_garnet_hdr"],
-			116
-		)
-		kakas_sign.position = Vector3(18.2, 9.6, -8.0)
-		kakas_sign.rotation_degrees = Vector3(0.0, -26.0, 0.0)
-		seg.add_child(kakas_sign)
-	elif idx == 2 or idx == 5:
-		var side_title := _create_billboard(
-			"SURFERS KAKA'S EDITION",
-			Vector2(11.6, 2.2),
-			Color(0.95, 0.98, 1.0),
-			_materials["neon_blue_hdr"],
-			_materials["neon_gold_hdr"],
-			86
-		)
-		side_title.position = Vector3(18.5, 13.0, -4.0)
-		side_title.rotation_degrees = Vector3(0.0, -24.0, 0.0)
-		seg.add_child(side_title)
 
 	return seg
 
 
+func _add_strut(
+	parent: Node3D,
+	p0: Vector3,
+	p1: Vector3,
+	thickness: float,
+	mat: Material
+) -> void:
+	var dir: Vector3 = p1 - p0
+	var length: float = dir.length()
+	if length < 0.001:
+		return
+	var mid: Vector3 = (p0 + p1) * 0.5
+	var mi := MeshInstance3D.new()
+	mi.mesh = _box(Vector3(thickness, length, thickness))
+	mi.material_override = mat
+	mi.position = mid
+	var up_dir: Vector3 = dir / length
+	var ref: Vector3 = Vector3.FORWARD if absf(up_dir.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT
+	var right_dir: Vector3 = up_dir.cross(ref).normalized()
+	var fwd_dir: Vector3 = right_dir.cross(up_dir).normalized()
+	mi.basis = Basis(right_dir, up_dir, fwd_dir)
+	parent.add_child(mi)
+
+
+func _build_railway_gantry(idx: int) -> Node3D:
+	var g := Node3D.new()
+	g.name = "RailwayGantry_%d" % idx
+	var steel: Material = _materials["gantry_steel"]
+	var steel_dark: Material = _materials["gantry_steel_dark"]
+	var half_span: float = DECK_WIDTH * 0.5 - 0.12
+	var leg_z_half: float = 0.26
+	var chord_y_bot: float = 6.20
+	var chord_y_top: float = 7.15
+	var truss_z_half: float = 0.30
+
+	# Twin braced vertical columns seated on stepped concrete pedestals at each parapet edge
+	for side in [-1.0, 1.0]:
+		var px: float = side * half_span
+		# Concrete pedestal anchored into the viaduct deck
+		_add_mesh(g, _meshes["gantry_plinth"], _materials["concrete_plinth"], Vector3(px, 0.55, 0.0))
+		_add_mesh(g, _meshes["gantry_baseplate"], steel_dark, Vector3(px, 1.16, 0.0))
+
+		# Front & rear steel column legs
+		for zs in [-1.0, 1.0]:
+			var pz: float = zs * leg_z_half
+			_add_mesh(g, _meshes["gantry_post_thin"], steel, Vector3(px, 4.25, pz))
+
+		# Horizontal rungs & X-bracing diagonals along column height
+		var levels: Array[float] = [1.45, 2.75, 4.05, 5.35, 6.20, 7.15]
+		for i in range(levels.size()):
+			var y_lvl: float = levels[i]
+			_add_strut(g, Vector3(px, y_lvl, -leg_z_half), Vector3(px, y_lvl, leg_z_half), 0.10, steel_dark)
+			if i < levels.size() - 1:
+				var y_next: float = levels[i + 1]
+				_add_strut(g, Vector3(px, y_lvl, -leg_z_half), Vector3(px, y_next, leg_z_half), 0.075, steel)
+				_add_strut(g, Vector3(px, y_lvl, leg_z_half), Vector3(px, y_next, -leg_z_half), 0.075, steel)
+
+	# Four main horizontal truss chords (double upper & lower beams)
+	for cy in [chord_y_bot, chord_y_top]:
+		for zs in [-1.0, 1.0]:
+			_add_mesh(g, _meshes["gantry_chord"], steel, Vector3(0.0, cy, zs * truss_z_half))
+
+	# Warren truss vertical posts, diagonal web braces, & top/bottom lateral cross-ties
+	var bay_count: int = 8
+	var span_w: float = DECK_WIDTH + 0.24
+	var x_start: float = -span_w * 0.5
+	var bay_w: float = span_w / float(bay_count)
+	for b in range(bay_count + 1):
+		var bx: float = x_start + float(b) * bay_w
+		for zs in [-1.0, 1.0]:
+			var bz: float = zs * truss_z_half
+			_add_strut(g, Vector3(bx, chord_y_bot, bz), Vector3(bx, chord_y_top, bz), 0.09, steel)
+		for cy in [chord_y_bot, chord_y_top]:
+			_add_strut(g, Vector3(bx, cy, -truss_z_half), Vector3(bx, cy, truss_z_half), 0.09, steel_dark)
+		if b < bay_count:
+			var bx_next: float = bx + bay_w
+			var y_a: float = chord_y_bot if (b % 2 == 0) else chord_y_top
+			var y_b: float = chord_y_top if (b % 2 == 0) else chord_y_bot
+			for zs in [-1.0, 1.0]:
+				var bz: float = zs * truss_z_half
+				_add_strut(g, Vector3(bx, y_a, bz), Vector3(bx_next, y_b, bz), 0.08, steel)
+			# Plan-view diagonal bracing across top chord
+			_add_strut(g, Vector3(bx, chord_y_top, -truss_z_half), Vector3(bx_next, chord_y_top, truss_z_half), 0.065, steel_dark)
+
+	# Realistic catenary dropper brackets & ceramic insulators over each of the 3 rail lanes
+	for lane in [-1, 0, 1]:
+		var lx: float = float(lane) * LANE_WIDTH
+		_add_strut(g, Vector3(lx, chord_y_bot, 0.0), Vector3(lx, chord_y_bot - 0.58, 0.0), 0.08, steel_dark)
+		_add_mesh(g, _box(Vector3(0.20, 0.28, 0.20)), _materials["insulator_ceramic"], Vector3(lx, chord_y_bot - 0.42, 0.0))
+		_add_mesh(g, _box(Vector3(0.32, 0.08, 0.08)), steel, Vector3(lx, chord_y_bot - 0.60, 0.0))
+
+	# Clean, restrained railway signage physically suspended from the lower truss chord
+	var sign_texts: Array[String] = [
+		"VÍA 1-3 · CORREDOR NORTE",
+		"LÍNEA K · EXPRESS URBANO",
+		"ESTACIÓN CENTRAL · 400 m",
+	]
+	var sign_idx: int = (idx / 3) % sign_texts.size()
+	var railway_sign := _create_railway_sign(
+		sign_texts[sign_idx],
+		Vector2(6.4, 1.05),
+		_materials["sign_face_railway"],
+		Color(0.94, 0.96, 0.98),
+		52
+	)
+	railway_sign.position = Vector3(0.0, chord_y_bot - 0.42, truss_z_half + 0.26)
+	g.add_child(railway_sign)
+
+	# Physical steel hanger arms & rear gussets connecting sign cabinet to truss chord
+	for hx in [-2.3, 2.3]:
+		_add_strut(g, Vector3(hx, chord_y_top - 0.06, truss_z_half), Vector3(hx, chord_y_bot - 0.06, truss_z_half + 0.16), 0.08, steel_dark)
+		_add_strut(g, Vector3(hx, chord_y_bot, truss_z_half), Vector3(hx, chord_y_bot - 0.36, truss_z_half + 0.16), 0.09, steel_dark)
+
+	return g
+
+
 func _populate_skyline(seg: Node3D, idx: int) -> void:
-	var brick_mats: Array[Material] = [
+	var facade_mats: Array[Material] = [
 		_materials["brick_warm"],
+		_materials["concrete_facade_light"],
 		_materials["brick_dark"],
 		_materials["brick_sand"],
 		_materials["concrete_pier"],
@@ -430,7 +537,7 @@ func _populate_skyline(seg: Node3D, idx: int) -> void:
 			var b_height: float = 28.0 + float((seed_val * 5) % 9) * 3.4
 			var bx: float = side * (21.5 + b_width * 0.5)
 			var bz: float = -10.0 + float(slot) * 20.0
-			var base_mat: Material = brick_mats[seed_val % brick_mats.size()]
+			var base_mat: Material = facade_mats[seed_val % facade_mats.size()]
 
 			var building := Node3D.new()
 			building.position = Vector3(bx, AVENUE_Y, bz)
@@ -448,7 +555,7 @@ func _populate_skyline(seg: Node3D, idx: int) -> void:
 				Vector3(0.0, b_height + crown_h * 0.5, 0.0)
 			)
 
-			# Reflective dark glass curtain-wall bays facing the avenue
+			# Reflective sky-mirroring glass curtain-wall bays facing the avenue
 			var inner_face_x: float = -side * (b_width * 0.5 + 0.08)
 			var glass_h: float = b_height - 5.0
 			_add_mesh(
@@ -477,21 +584,15 @@ func _populate_skyline(seg: Node3D, idx: int) -> void:
 				)
 				y_ledge += cornice_step
 
-			# Subtle warm lit office window accents on upper floors
-			if seed_val % 2 == 0:
-				_add_mesh(
-					building,
-					_box(Vector3(0.10, 1.35, b_depth * 0.26)),
-					_materials["window_warm_hdr"],
-					Vector3(inner_face_x - side * 0.06, b_height * 0.62, b_depth * 0.16)
-				)
-			else:
-				_add_mesh(
-					building,
-					_box(Vector3(0.10, 1.35, b_depth * 0.24)),
-					_materials["window_warm_hdr"],
-					Vector3(inner_face_x - side * 0.06, b_height * 0.48, -b_depth * 0.18)
-				)
+			# Subtle reflective glazed window spandrel accent (daylight, no fake night glow)
+			var accent_y: float = b_height * (0.62 if seed_val % 2 == 0 else 0.48)
+			var accent_z: float = b_depth * (0.16 if seed_val % 2 == 0 else -0.18)
+			_add_mesh(
+				building,
+				_box(Vector3(0.10, 1.45, b_depth * 0.25)),
+				_materials["window_accent"],
+				Vector3(inner_face_x - side * 0.06, accent_y, accent_z)
+			)
 
 			# Rooftop antenna mast
 			_add_mesh(
@@ -501,37 +602,217 @@ func _populate_skyline(seg: Node3D, idx: int) -> void:
 				Vector3(0.0, b_height + crown_h + 3.25, 0.0)
 			)
 
+			# Physically mounted urban billboards on key buildings (facades & rooftop podiums)
+			_attach_building_billboard(building, idx, side, slot, b_width, b_depth, b_height)
 
-func _create_billboard(
+
+func _attach_building_billboard(
+	building: Node3D,
+	idx: int,
+	side: float,
+	slot: int,
+	b_width: float,
+	b_depth: float,
+	b_height: float
+) -> void:
+	var inner_face_x: float = -side * (b_width * 0.5)
+	var front_z: float = b_depth * 0.5
+
+	# Large urban brand boards mounted physically onto facade walls (+Z camera-facing corner or inner wall)
+	if slot == 0 and side < 0.0 and (idx == 1 or idx == 4 or idx == 7):
+		# "VISCA EL BARÇA" on left building front facade (+Z wall, facing approaching camera)
+		var barca := _create_urban_billboard(
+			"VISCA EL BARÇA",
+			"BARCELONA · ESTADIO SUR",
+			Vector2(10.6, 3.0),
+			_materials["sign_face_blaugrana_garnet"],
+			_materials["blaugrana_gold"],
+			Color(0.99, 0.90, 0.42),
+			86,
+			false
+		)
+		barca.position = Vector3(-side * (b_width * 0.5 - 5.9), minf(20.5, b_height - 3.5), front_z + 0.72)
+		building.add_child(barca)
+
+	elif slot == 1 and side > 0.0 and (idx == 1 or idx == 4 or idx == 7):
+		# "LOS KAKA'S" on right building front facade (+Z wall)
+		var kakas := _create_urban_billboard(
+			"LOS KAKA'S",
+			"CIRCUITO METROPOLITANO",
+			Vector2(9.8, 2.9),
+			_materials["sign_face_blaugrana_blue"],
+			_materials["blaugrana_garnet"],
+			Color(0.97, 0.96, 0.90),
+			96,
+			false
+		)
+		kakas.position = Vector3(side * (-b_width * 0.5 + 5.5), minf(19.5, b_height - 3.5), front_z + 0.72)
+		building.add_child(kakas)
+
+	elif slot == 0 and side > 0.0 and (idx == 2 or idx == 5 or idx == 8):
+		# "SURFERS KAKA'S EDITION" on a sturdy rooftop steel A-frame perched on an attached podium
+		var podium_h: float = 19.0
+		var podium_w: float = 12.2
+		var podium_d: float = 4.2
+		var podium_x: float = inner_face_x - side * (podium_w * 0.25)
+		_add_mesh(
+			building,
+			_box(Vector3(podium_w, podium_h, podium_d)),
+			_materials["concrete_parapet"],
+			Vector3(podium_x, podium_h * 0.5, front_z - podium_d * 0.5 + 0.4)
+		)
+		var roof_board := _create_urban_billboard(
+			"SURFERS KAKA'S EDITION",
+			"VÍA RÁPIDA · SECTOR 0%d" % ((idx % 3) + 1),
+			Vector2(11.4, 2.8),
+			_materials["sign_face_dark_slate"],
+			_materials["blaugrana_gold"],
+			Color(0.96, 0.97, 0.99),
+			66,
+			true
+		)
+		roof_board.position = Vector3(podium_x, podium_h + 2.98, front_z - 0.5)
+		building.add_child(roof_board)
+
+	elif slot == 1 and side < 0.0 and (idx == 0 or idx == 3 or idx == 6):
+		# Side-wall mounted mural billboard flush against left inner facade facing across viaduct
+		var side_board := _create_urban_billboard(
+			"SURFERS KAKA'S",
+			"EDICIÓN URBANA",
+			Vector2(10.8, 2.7),
+			_materials["sign_face_blaugrana_blue"],
+			_materials["blaugrana_gold"],
+			Color(0.96, 0.96, 0.94),
+			80,
+			false
+		)
+		side_board.position = Vector3(inner_face_x - side * 0.72, minf(21.0, b_height - 4.0), 0.0)
+		side_board.rotation_degrees = Vector3(0.0, 90.0 if side < 0.0 else -90.0, 0.0)
+		building.add_child(side_board)
+
+
+func _create_railway_sign(
 	text: String,
 	size: Vector2,
+	face_mat: Material,
 	text_color: Color,
-	top_neon: Material,
-	bottom_neon: Material,
 	font_size: int
 ) -> Node3D:
 	var board := Node3D.new()
-	# Dark metal backing panel
-	_add_mesh(board, _box(Vector3(size.x, size.y, 0.24)), _materials["billboard_back"], Vector3.ZERO)
-	# Top & bottom glowing HDR neon trim strips
-	_add_mesh(board, _box(Vector3(size.x + 0.18, 0.13, 0.30)), top_neon, Vector3(0.0, size.y * 0.5 + 0.05, 0.03))
-	_add_mesh(board, _box(Vector3(size.x + 0.18, 0.13, 0.30)), bottom_neon, Vector3(0.0, -size.y * 0.5 - 0.05, 0.03))
-	# Blaugrana vertical end-caps
-	_add_mesh(board, _box(Vector3(0.16, size.y + 0.2, 0.30)), _materials["blaugrana_blue"], Vector3(-size.x * 0.5 - 0.06, 0.0, 0.03))
-	_add_mesh(board, _box(Vector3(0.16, size.y + 0.2, 0.30)), _materials["blaugrana_garnet"], Vector3(size.x * 0.5 + 0.06, 0.0, 0.03))
+	var steel_dark: Material = _materials["gantry_steel_dark"]
 
-	# Crisp 3D typography (unshaded HDR-tinted for clean readability & gentle glow)
+	# Industrial rear housing cabinet
+	_add_mesh(board, _box(Vector3(size.x + 0.16, size.y + 0.16, 0.22)), steel_dark, Vector3(0.0, 0.0, -0.06))
+	# Printed matte enamel front face (sunlit PBR, zero neon glow)
+	_add_mesh(board, _box(Vector3(size.x, size.y, 0.05)), face_mat, Vector3(0.0, 0.0, 0.06))
+
+	# Clean thin aluminum perimeter bezel strips
+	var frame_t: float = 0.06
+	_add_mesh(board, _box(Vector3(size.x + 0.14, frame_t, 0.10)), _materials["gantry_steel"], Vector3(0.0, size.y * 0.5 + 0.03, 0.06))
+	_add_mesh(board, _box(Vector3(size.x + 0.14, frame_t, 0.10)), _materials["gantry_steel"], Vector3(0.0, -size.y * 0.5 - 0.03, 0.06))
+	_add_mesh(board, _box(Vector3(frame_t, size.y + 0.12, 0.10)), _materials["gantry_steel"], Vector3(-size.x * 0.5 - 0.03, 0.0, 0.06))
+	_add_mesh(board, _box(Vector3(frame_t, size.y + 0.12, 0.10)), _materials["gantry_steel"], Vector3(size.x * 0.5 + 0.03, 0.0, 0.06))
+
 	var label := Label3D.new()
 	label.text = text
 	label.font_size = font_size
-	label.outline_size = 12
-	label.outline_modulate = Color(0.02, 0.03, 0.06, 1.0)
-	label.modulate = Color(text_color.r * 1.35, text_color.g * 1.35, text_color.b * 1.35, 1.0)
-	label.shaded = false
-	label.double_sided = true
+	label.outline_size = 6
+	label.outline_modulate = Color(0.04, 0.06, 0.10, 0.85)
+	label.modulate = text_color
+	label.shaded = true
+	label.double_sided = false
 	label.pixel_size = 0.0085
-	label.position = Vector3(0.0, 0.0, 0.16)
+	label.position = Vector3(0.0, 0.0, 0.095)
 	board.add_child(label)
+
+	return board
+
+
+func _create_urban_billboard(
+	text: String,
+	subtitle: String,
+	size: Vector2,
+	face_mat: Material,
+	accent_mat: Material,
+	text_color: Color,
+	font_size: int,
+	is_rooftop: bool
+) -> Node3D:
+	var board := Node3D.new()
+	var steel: Material = _materials["gantry_steel"]
+	var steel_dark: Material = _materials["gantry_steel_dark"]
+
+	# Physical steel cabinet / backing frame with structural depth
+	_add_mesh(board, _box(Vector3(size.x + 0.28, size.y + 0.28, 0.30)), _materials["billboard_back"], Vector3(0.0, 0.0, -0.06))
+	# Painted vinyl / sheet-metal front face (roughness 0.42, metallic 0.08, subtle <=0.25 emission)
+	_add_mesh(board, _box(Vector3(size.x, size.y, 0.06)), face_mat, Vector3(0.0, 0.0, 0.10))
+
+	# Recessed physical industrial metal perimeter molding (NO neon glow strips)
+	var mold_t: float = 0.13
+	_add_mesh(board, _box(Vector3(size.x + 0.36, mold_t, 0.36)), steel_dark, Vector3(0.0, size.y * 0.5 + 0.12, 0.02))
+	_add_mesh(board, _box(Vector3(size.x + 0.36, mold_t, 0.36)), steel_dark, Vector3(0.0, -size.y * 0.5 - 0.12, 0.02))
+	_add_mesh(board, _box(Vector3(mold_t, size.y + 0.36, 0.36)), steel_dark, Vector3(-size.x * 0.5 - 0.12, 0.0, 0.02))
+	_add_mesh(board, _box(Vector3(mold_t, size.y + 0.36, 0.36)), steel_dark, Vector3(size.x * 0.5 + 0.12, 0.0, 0.02))
+
+	# Subtle satin painted club accent pinstripe along bottom inner edge
+	_add_mesh(board, _box(Vector3(size.x - 0.16, 0.10, 0.04)), accent_mat, Vector3(0.0, -size.y * 0.5 + 0.14, 0.135))
+
+	# Maintenance catwalk along bottom front edge with brackets & safety railing
+	var walk_y: float = -size.y * 0.5 - 0.28
+	_add_mesh(board, _box(Vector3(size.x + 0.2, 0.08, 0.58)), steel, Vector3(0.0, walk_y, 0.38))
+	_add_mesh(board, _box(Vector3(size.x + 0.2, 0.06, 0.06)), steel_dark, Vector3(0.0, walk_y + 0.72, 0.64))
+	for rx in [-size.x * 0.42, -size.x * 0.14, size.x * 0.14, size.x * 0.42]:
+		_add_mesh(board, _box(Vector3(0.06, 0.74, 0.06)), steel_dark, Vector3(rx, walk_y + 0.37, 0.64))
+		_add_strut(board, Vector3(rx, walk_y - 0.04, 0.58), Vector3(rx, walk_y - 0.32, 0.0), 0.07, steel_dark)
+
+	# Unlit daytime floodlight arms projecting over the top edge
+	var lamp_count: int = 3 if size.x < 10.2 else 4
+	for i in range(lamp_count):
+		var t: float = float(i) / float(max(lamp_count - 1, 1))
+		var lx: float = lerpf(-size.x * 0.36, size.x * 0.36, t)
+		_add_strut(board, Vector3(lx, size.y * 0.5 + 0.12, 0.10), Vector3(lx, size.y * 0.5 + 0.34, 0.95), 0.06, steel_dark)
+		_add_mesh(board, _box(Vector3(0.42, 0.16, 0.22)), _materials["fixture_lamp_off"], Vector3(lx, size.y * 0.5 + 0.28, 1.00), Vector3(26.0, 0.0, 0.0))
+
+	# Real physical structural anchoring
+	if is_rooftop:
+		# Twin heavy steel A-frame support trusses seated on concrete ballast blocks
+		var leg_bot_y: float = -size.y * 0.5 - 1.25
+		for sx in [-size.x * 0.34, size.x * 0.34]:
+			_add_strut(board, Vector3(sx, size.y * 0.36, -0.22), Vector3(sx, leg_bot_y, -0.22), 0.20, steel)
+			_add_strut(board, Vector3(sx, size.y * 0.32, -0.26), Vector3(sx, leg_bot_y, -2.15), 0.16, steel_dark)
+			_add_strut(board, Vector3(sx, leg_bot_y + 0.12, -0.22), Vector3(sx, leg_bot_y + 0.12, -2.15), 0.14, steel_dark)
+			_add_mesh(board, _box(Vector3(0.75, 0.42, 2.55)), _materials["concrete_plinth"], Vector3(sx, leg_bot_y - 0.12, -1.18))
+	else:
+		# Four sturdy horizontal steel standoff struts bolted into the building facade behind (-Z)
+		for sx in [-size.x * 0.36, size.x * 0.36]:
+			for sy in [-size.y * 0.30, size.y * 0.30]:
+				_add_mesh(board, _box(Vector3(0.20, 0.20, 0.85)), steel_dark, Vector3(sx, sy, -0.48))
+
+	# Sunlit matte 3D typography (main headline + clean subtle subline)
+	var title := Label3D.new()
+	title.text = text
+	title.font_size = font_size
+	title.outline_size = 8
+	title.outline_modulate = Color(0.04, 0.06, 0.10, 0.85)
+	title.modulate = text_color
+	title.shaded = true
+	title.double_sided = false
+	title.pixel_size = 0.009
+	title.position = Vector3(0.0, 0.26, 0.145)
+	board.add_child(title)
+
+	if subtitle != "":
+		var sub := Label3D.new()
+		sub.text = subtitle
+		sub.font_size = int(font_size * 0.44)
+		sub.outline_size = 4
+		sub.outline_modulate = Color(0.04, 0.06, 0.10, 0.80)
+		sub.modulate = Color(0.88, 0.90, 0.94, 0.95)
+		sub.shaded = true
+		sub.double_sided = false
+		sub.pixel_size = 0.0085
+		sub.position = Vector3(0.0, -0.56, 0.145)
+		board.add_child(sub)
 
 	return board
 
@@ -693,7 +974,7 @@ func _build_train_car(is_front: bool, is_rear: bool) -> Node3D:
 		for hx in [-0.74, 0.74]:
 			_add_mesh(car, _box(Vector3(0.42, 0.22, 0.14)), _materials["headlight_hdr"], Vector3(hx, 1.06, fz + 0.10))
 		# Destination LED bar above windshield
-		_add_mesh(car, _box(Vector3(1.18, 0.18, 0.10)), _materials["neon_gold_hdr"], Vector3(0.0, 2.98, fz + 0.04))
+		_add_mesh(car, _box(Vector3(1.18, 0.18, 0.10)), _materials["dest_led_amber"], Vector3(0.0, 2.98, fz + 0.04))
 
 	# Rear cab taillights facing -Z
 	if is_rear:

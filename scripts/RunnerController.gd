@@ -21,9 +21,18 @@ const FAST_DROP_GRAVITY: float = 58.0
 const ROLL_DURATION: float = 0.78
 const SWIPE_THRESHOLD_PX: float = 42.0
 
+const INITIAL_SPEED: float = 18.0
+const MAX_SPEED: float = 32.0
+const MAX_SPEED_DISTANCE_M: float = 1900.0
+const RUN_ANIM_SPEED_MIN: float = 1.18
+const RUN_ANIM_SPEED_MAX: float = 1.65
+const FOV_MIN: float = 68.0
+const FOV_MAX: float = 77.0
+const FOV_LERP_SPEED: float = 5.0
+
 @export var world_builder_path: NodePath = NodePath("../WorldBuilder")
 @export var camera_path: NodePath = NodePath("../MainCamera")
-@export var status_label_path: NodePath = NodePath("../HUD/TopBar/StatusLabel")
+@export var status_label_path: NodePath = NodePath("../HUD/TopBar/VBox/StatusLabel")
 
 var camera_override: bool = false
 
@@ -41,6 +50,7 @@ var _is_rolling: bool = false
 var _roll_timer: float = 0.0
 var _fast_dropping: bool = false
 var _bank_angle: float = 0.0
+var _current_speed: float = INITIAL_SPEED
 
 var _touch_active: bool = false
 var _touch_start: Vector2 = Vector2.ZERO
@@ -51,6 +61,9 @@ func _ready() -> void:
 	_world_builder = get_node_or_null(world_builder_path) as WorldBuilder
 	_camera = get_node_or_null(camera_path) as Camera3D
 	_status_label = get_node_or_null(status_label_path) as Label
+
+	if _world_builder != null:
+		_world_builder.set_scroll_speed(_current_speed)
 
 	_visual_root = Node3D.new()
 	_visual_root.name = "RunnerVisual"
@@ -100,6 +113,15 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	# 0. Smooth progressive forward speed curve (18.0 m/s at 0 m -> 32.0 m/s at 1900 m)
+	var dist_f: float = _world_builder.get_distance_traveled() if _world_builder != null else 0.0
+	var dist_t: float = clampf(dist_f / MAX_SPEED_DISTANCE_M, 0.0, 1.0)
+	var eased_t: float = 1.0 - pow(1.0 - dist_t, 1.6)
+	_current_speed = lerpf(INITIAL_SPEED, MAX_SPEED, eased_t)
+	if _world_builder != null:
+		_world_builder.set_scroll_speed(_current_speed)
+	var speed_t: float = clampf((_current_speed - INITIAL_SPEED) / (MAX_SPEED - INITIAL_SPEED), 0.0, 1.0)
+
 	# 1. Smooth horizontal lane tracking + subtle athletic body lean
 	var prev_x: float = position.x
 	position.x = lerpf(position.x, _target_x, 1.0 - exp(-LANE_LERP_SPEED * delta))
@@ -143,6 +165,13 @@ func _process(delta: float) -> void:
 			if _is_grounded:
 				_play_anim("Run", 0.12)
 
+	# 4b. Sync Run animation speed proportionally with forward speed to avoid foot sliding
+	if _anim_player != null:
+		if _is_grounded and not _is_rolling:
+			_anim_player.speed_scale = lerpf(RUN_ANIM_SPEED_MIN, RUN_ANIM_SPEED_MAX, speed_t)
+		else:
+			_anim_player.speed_scale = lerpf(1.12, 1.28, speed_t)
+
 	# 5. Update cinematic low behind-the-shoulders camera
 	if not camera_override and _camera != null:
 		_update_camera(delta)
@@ -151,8 +180,8 @@ func _process(delta: float) -> void:
 	if _status_label != null:
 		var lane_name: String = ["LEFT", "CENTER", "RIGHT"][_current_lane + 1]
 		var state_name: String = "ROOF" if position.y > 1.5 else ("ROLL" if _is_rolling else ("JUMP" if not _is_grounded else "RUN"))
-		var dist_m: int = int(_world_builder.get_distance_traveled()) if _world_builder != null else 0
-		_status_label.text = "LANE %s · %s · %d m" % [lane_name, state_name, dist_m]
+		var dist_m: int = int(dist_f)
+		_status_label.text = "LANE %s · %s · %d m · %d m/s" % [lane_name, state_name, dist_m, int(roundf(_current_speed))]
 
 
 func _load_mixamo_runner() -> void:
@@ -198,7 +227,7 @@ func _load_mixamo_runner() -> void:
 		lib.add_animation("Roll", roll_clip)
 
 	_anim_player.add_animation_library("runner", lib)
-	_anim_player.speed_scale = 1.15
+	_anim_player.speed_scale = RUN_ANIM_SPEED_MIN
 	_play_anim("Run", 0.0)
 
 
@@ -206,8 +235,14 @@ func _configure_runner_materials(mesh_node: MeshInstance3D) -> void:
 	for s in range(mesh_node.mesh.get_surface_count()):
 		var mat: Material = mesh_node.mesh.surface_get_material(s)
 		if mat is BaseMaterial3D:
-			var bm := mat as BaseMaterial3D
+			var bm := mat.duplicate() as BaseMaterial3D
 			bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			# Keep Mixamo character readable in sky-lit shadows without crushed dark albedos
+			if bm.albedo_texture == null and bm.albedo_color.get_luminance() < 0.25:
+				bm.albedo_color = bm.albedo_color.lightened(0.28)
+			bm.roughness = clampf(bm.roughness, 0.35, 0.85)
+			bm.metallic = minf(bm.metallic, 0.35)
+			mesh_node.set_surface_override_material(s, bm)
 
 
 func _extract_primary_clip(ap: AnimationPlayer) -> Animation:
@@ -297,7 +332,7 @@ func _start_roll() -> void:
 func _snap_camera_immediately() -> void:
 	if _camera == null:
 		return
-	_camera.fov = 72.0
+	_camera.fov = FOV_MIN
 	_camera.position = Vector3(position.x * 0.58, position.y + 2.35, position.z + 4.95)
 	_camera.look_at(Vector3(position.x * 0.25, position.y + 1.55, position.z - 18.0), Vector3.UP)
 
@@ -315,4 +350,7 @@ func _update_camera(delta: float) -> void:
 	)
 	var smooth: float = 1.0 - exp(-7.5 * delta)
 	_camera.position = _camera.position.lerp(desired_pos, smooth)
+	var speed_t: float = clampf((_current_speed - INITIAL_SPEED) / (MAX_SPEED - INITIAL_SPEED), 0.0, 1.0)
+	var target_fov: float = lerpf(FOV_MIN, FOV_MAX, speed_t)
+	_camera.fov = lerpf(_camera.fov, target_fov, 1.0 - exp(-FOV_LERP_SPEED * delta))
 	_camera.look_at(desired_look, Vector3.UP)
