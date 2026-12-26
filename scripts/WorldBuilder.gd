@@ -141,6 +141,8 @@ func _trigger_reflection_probe_bake() -> void:
 		probe.interior = false
 		probe.box_projection = true
 		probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+		probe.intensity = 1.35
+		probe.max_distance = 160.0
 		probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
 		_probe_refresh_frames = 3
 
@@ -158,7 +160,7 @@ func _make_pbr_mat(
 	uv_scale: Vector3,
 	metallic: float,
 	roughness: float,
-	normal_scale: float = 1.1,
+	normal_scale: float = 1.2,
 	triplanar: bool = true
 ) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
@@ -168,7 +170,7 @@ func _make_pbr_mat(
 	if nor_tex != null:
 		mat.normal_enabled = true
 		mat.normal_texture = nor_tex
-		mat.normal_scale = normal_scale
+		mat.normal_scale = clampf(normal_scale, 1.1, 1.4)
 	var rough_tex: Texture2D = _load_tex("res://assets/textures/%s/rough.jpg" % folder)
 	if rough_tex != null:
 		mat.roughness_texture = rough_tex
@@ -182,78 +184,131 @@ func _make_pbr_mat(
 
 
 func _init_materials() -> void:
-	# Concrete & viaduct deck (meter-proportional local triplanar prevents stretching)
+	# Concrete & viaduct structural PBR (meter-proportional local triplanar, normal_scale 1.1-1.4)
 	_materials["concrete_deck"] = _make_pbr_mat(
-		"concrete", Color(0.80, 0.80, 0.78), Vector3(0.18, 0.18, 0.18), 0.04, 0.82, 1.05, true
+		"concrete", Color(0.80, 0.80, 0.78), Vector3(0.18, 0.18, 0.18), 0.04, 0.82, 1.15, true
 	)
 	_materials["concrete_pier"] = _make_pbr_mat(
-		"concrete", Color(0.68, 0.69, 0.71), Vector3(0.22, 0.22, 0.22), 0.04, 0.86, 1.15, true
+		"concrete", Color(0.66, 0.68, 0.70), Vector3(0.22, 0.22, 0.22), 0.04, 0.86, 1.25, true
 	)
 	_materials["concrete_parapet"] = _make_pbr_mat(
-		"concrete", Color(0.76, 0.77, 0.78), Vector3(0.25, 0.25, 0.25), 0.05, 0.80, 1.0, true
+		"concrete", Color(0.76, 0.77, 0.78), Vector3(0.25, 0.25, 0.25), 0.05, 0.80, 1.15, true
 	)
 	_materials["concrete_plinth"] = _make_pbr_mat(
-		"concrete", Color(0.62, 0.63, 0.65), Vector3(0.45, 0.45, 0.45), 0.03, 0.88, 1.2, true
+		"concrete", Color(0.58, 0.60, 0.62), Vector3(0.45, 0.45, 0.45), 0.04, 0.88, 1.30, true
 	)
 	_materials["concrete_facade_light"] = _make_pbr_mat(
-		"concrete", Color(0.78, 0.79, 0.77), Vector3(0.14, 0.14, 0.14), 0.03, 0.80, 1.05, true
+		"concrete", Color(0.80, 0.80, 0.78), Vector3(0.14, 0.14, 0.14), 0.03, 0.80, 1.15, true
 	)
-	# Natural sunlit asphalt/ballast (not charcoal)
-	_materials["asphalt"] = _make_pbr_mat(
-		"asphalt", Color(0.54, 0.55, 0.57), Vector3(0.14, 0.14, 0.14), 0.03, 0.78, 1.15, true
+
+	# Semi-wet reflective asphalt/trackbed shader (dry ~0.82 roughness, wet puddles ~0.08 + clearcoat 0.90)
+	var asphalt_diff: Texture2D = _load_tex("res://assets/textures/asphalt/diff.jpg")
+	var asphalt_nor: Texture2D = _load_tex("res://assets/textures/asphalt/nor.jpg")
+	var asphalt_rough: Texture2D = _load_tex("res://assets/textures/asphalt/rough.jpg")
+	_materials["viaduct_wet_deck"] = CityAssetsBuilder.create_wet_pavement_material(
+		asphalt_diff,
+		asphalt_nor,
+		asphalt_rough,
+		Color(0.56, 0.58, 0.60, 1.0),
+		0.18,
+		1.25,
+		0.46,
+		0.13,
+		1.3
 	)
-	_materials["rail_steel"] = _make_pbr_mat(
-		"metal", Color(0.58, 0.61, 0.65), Vector3(0.60, 0.60, 0.60), 0.88, 0.24, 1.0, true
+	_materials["asphalt"] = CityAssetsBuilder.create_wet_pavement_material(
+		asphalt_diff,
+		asphalt_nor,
+		asphalt_rough,
+		Color(0.48, 0.50, 0.53, 1.0),
+		0.14,
+		1.25,
+		0.42,
+		0.09,
+		4.7
 	)
+
+	# Smooth polished steel rails (no diamond-plate texture) catching sunlight
+	_materials["rail_steel"] = CityAssetsBuilder.create_polished_rail_material()
 	_materials["sleeper"] = _make_pbr_mat(
-		"concrete", Color(0.48, 0.46, 0.44), Vector3(0.50, 0.50, 0.50), 0.03, 0.88, 1.1, true
+		"concrete", Color(0.48, 0.46, 0.44), Vector3(0.50, 0.50, 0.50), 0.03, 0.88, 1.20, true
 	)
-	# Trains: balanced sunlit metallic steel contrast
-	_materials["train_gunmetal"] = _make_pbr_mat(
-		"metal", Color(0.46, 0.49, 0.54), Vector3(0.30, 0.30, 0.30), 0.78, 0.28, 1.0, true
+
+	# Modern brushed train fuselage, corrugated roof, aluminum trims & diamond-plate boarding ramps
+	var train_steel := StandardMaterial3D.new()
+	train_steel.albedo_color = Color(0.54, 0.58, 0.63, 1.0)
+	train_steel.metallic = 0.84
+	train_steel.roughness = 0.22
+	train_steel.clearcoat_enabled = true
+	train_steel.clearcoat = 0.45
+	train_steel.clearcoat_roughness = 0.16
+	train_steel.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_materials["train_steel"] = train_steel
+
+	var train_roof := StandardMaterial3D.new()
+	train_roof.albedo_color = Color(0.50, 0.54, 0.58, 1.0)
+	train_roof.metallic = 0.76
+	train_roof.roughness = 0.30
+	train_roof.clearcoat_enabled = true
+	train_roof.clearcoat = 0.25
+	train_roof.clearcoat_roughness = 0.22
+	train_roof.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_materials["train_roof"] = train_roof
+
+	var alu_trim := StandardMaterial3D.new()
+	alu_trim.albedo_color = Color(0.76, 0.79, 0.83, 1.0)
+	alu_trim.metallic = 0.88
+	alu_trim.roughness = 0.20
+	alu_trim.clearcoat_enabled = true
+	alu_trim.clearcoat = 0.35
+	alu_trim.clearcoat_roughness = 0.16
+	alu_trim.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_materials["aluminum_trim"] = alu_trim
+
+	var alu_dark := StandardMaterial3D.new()
+	alu_dark.albedo_color = Color(0.14, 0.16, 0.19, 1.0)
+	alu_dark.metallic = 0.78
+	alu_dark.roughness = 0.26
+	alu_dark.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_materials["aluminum_dark"] = alu_dark
+
+	# Diamond-plate metal preserved for boarding ramps & galvanized truss gantries
+	_materials["ramp_metal"] = _make_pbr_mat(
+		"metal", Color(0.55, 0.58, 0.62), Vector3(0.28, 0.28, 0.28), 0.72, 0.32, 1.20, true
 	)
-	_materials["train_roof"] = _make_pbr_mat(
-		"metal", Color(0.55, 0.58, 0.62), Vector3(0.25, 0.25, 0.25), 0.68, 0.34, 1.05, true
-	)
-	# Industrial galvanized gantry steel (#5C646E)
 	_materials["gantry_steel"] = _make_pbr_mat(
-		"metal", Color(0.361, 0.392, 0.431), Vector3(0.45, 0.45, 0.45), 0.82, 0.34, 1.1, true
+		"metal", Color(0.361, 0.392, 0.431), Vector3(0.45, 0.45, 0.45), 0.82, 0.32, 1.15, true
 	)
 	_materials["gantry_steel_dark"] = _make_pbr_mat(
-		"metal", Color(0.24, 0.27, 0.31), Vector3(0.45, 0.45, 0.45), 0.80, 0.38, 1.05, true
+		"metal", Color(0.24, 0.27, 0.31), Vector3(0.45, 0.45, 0.45), 0.80, 0.36, 1.15, true
 	)
 
-	# Architectural brick & concrete facade variants for skyscrapers
+	# Architectural brick facade variants (normal_scale 1.25-1.35 for crisp relief)
 	_materials["brick_warm"] = _make_pbr_mat(
-		"brick", Color(0.84, 0.62, 0.50), Vector3(0.18, 0.18, 0.18), 0.03, 0.84, 1.25, true
+		"brick", Color(0.84, 0.58, 0.46), Vector3(0.18, 0.18, 0.18), 0.03, 0.84, 1.35, true
 	)
 	_materials["brick_dark"] = _make_pbr_mat(
-		"brick", Color(0.58, 0.54, 0.52), Vector3(0.18, 0.18, 0.18), 0.04, 0.86, 1.20, true
+		"brick", Color(0.54, 0.49, 0.47), Vector3(0.18, 0.18, 0.18), 0.04, 0.86, 1.30, true
 	)
 	_materials["brick_sand"] = _make_pbr_mat(
-		"brick", Color(0.82, 0.75, 0.65), Vector3(0.18, 0.18, 0.18), 0.03, 0.82, 1.15, true
+		"brick", Color(0.82, 0.74, 0.63), Vector3(0.18, 0.18, 0.18), 0.03, 0.82, 1.25, true
 	)
 
-	# Reflective dark curtain-wall glass (#1B2838) reflecting the bright daytime sky
-	var glass := StandardMaterial3D.new()
-	glass.albedo_color = Color(0.106, 0.157, 0.220)
-	glass.metallic = 0.65
-	glass.roughness = 0.12
-	glass.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_materials["glass_dark"] = glass
+	# Highly reflective dark curtain-wall & windshield glass (#0F1C2E, clearcoat 1.0, roughness 0.06)
+	_materials["glass_dark"] = CityAssetsBuilder.create_reflective_glass_material()
 
 	# Realistic painted/livery finishes for trains & markings
-	_materials["blaugrana_blue"] = _make_solid_mat(Color(0.05, 0.30, 0.62), 0.48, 0.28)
-	_materials["blaugrana_garnet"] = _make_solid_mat(Color(0.62, 0.06, 0.24), 0.48, 0.28)
-	_materials["blaugrana_gold"] = _make_solid_mat(Color(0.90, 0.71, 0.12), 0.58, 0.26)
+	_materials["blaugrana_blue"] = _make_solid_mat(Color(0.05, 0.30, 0.62), 0.48, 0.26)
+	_materials["blaugrana_garnet"] = _make_solid_mat(Color(0.62, 0.06, 0.24), 0.48, 0.26)
+	_materials["blaugrana_gold"] = _make_solid_mat(Color(0.90, 0.71, 0.12), 0.62, 0.22)
 	_materials["road_stripe"] = _make_solid_mat(Color(0.88, 0.88, 0.85), 0.0, 0.78)
 	_materials["hazard_yellow"] = _make_solid_mat(Color(0.86, 0.68, 0.14), 0.08, 0.56)
-	_materials["wheel_rubber"] = _make_solid_mat(Color(0.13, 0.13, 0.14), 0.04, 0.86)
+	_materials["wheel_rubber"] = _make_solid_mat(Color(0.12, 0.12, 0.13), 0.08, 0.82)
 	_materials["insulator_ceramic"] = _make_solid_mat(Color(0.42, 0.32, 0.26), 0.06, 0.32)
 
 	# Realistic urban signage housings & printed canvas/sheet metal faces
 	_materials["billboard_back"] = _make_pbr_mat(
-		"metal", Color(0.30, 0.33, 0.37), Vector3(0.40, 0.40, 0.40), 0.78, 0.40, 1.0, true
+		"metal", Color(0.30, 0.33, 0.37), Vector3(0.40, 0.40, 0.40), 0.78, 0.38, 1.15, true
 	)
 	_materials["fixture_lamp_off"] = _make_solid_mat(Color(0.72, 0.75, 0.78), 0.45, 0.26)
 	_materials["sign_face_railway"] = _make_sign_face_mat(Color(0.10, 0.19, 0.31), 0.0)
@@ -261,18 +316,17 @@ func _init_materials() -> void:
 	_materials["sign_face_blaugrana_garnet"] = _make_sign_face_mat(Color(0.48, 0.08, 0.20), 0.14)
 	_materials["sign_face_dark_slate"] = _make_sign_face_mat(Color(0.14, 0.18, 0.24), 0.12)
 
-	# Subtle daylight window glass & vehicle lights (controlled HDR for ACES 1.35 threshold)
-	_materials["window_accent"] = _make_solid_mat(Color(0.32, 0.40, 0.50), 0.72, 0.16)
-	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.96, 0.86), 2.1)
-	_materials["taillight_hdr"] = _make_emissive_mat(Color(0.95, 0.14, 0.10), 1.9)
-	_materials["dest_led_amber"] = _make_emissive_mat(Color(1.0, 0.78, 0.18), 1.45)
+	# Vehicle LED lights (controlled HDR for ACES 1.45 glow threshold)
+	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.96, 0.88), 2.35)
+	_materials["taillight_hdr"] = _make_emissive_mat(Color(0.98, 0.14, 0.10), 2.15)
+	_materials["dest_led_amber"] = _make_emissive_mat(Color(1.0, 0.78, 0.18), 1.65)
 
 	# Metallic traffic car paints
-	_materials["car_silver"] = _make_solid_mat(Color(0.74, 0.77, 0.81), 0.78, 0.24)
-	_materials["car_red"] = _make_solid_mat(Color(0.76, 0.15, 0.16), 0.72, 0.26)
-	_materials["car_blue"] = _make_solid_mat(Color(0.14, 0.36, 0.72), 0.74, 0.24)
-	_materials["car_dark"] = _make_solid_mat(Color(0.20, 0.23, 0.27), 0.74, 0.26)
-	_materials["car_taxi"] = _make_solid_mat(Color(0.90, 0.72, 0.14), 0.48, 0.30)
+	_materials["car_silver"] = _make_solid_mat(Color(0.74, 0.77, 0.81), 0.78, 0.22)
+	_materials["car_red"] = _make_solid_mat(Color(0.76, 0.15, 0.16), 0.72, 0.24)
+	_materials["car_blue"] = _make_solid_mat(Color(0.14, 0.36, 0.72), 0.74, 0.22)
+	_materials["car_dark"] = _make_solid_mat(Color(0.20, 0.23, 0.27), 0.74, 0.24)
+	_materials["car_taxi"] = _make_solid_mat(Color(0.90, 0.72, 0.14), 0.48, 0.28)
 
 
 func _make_solid_mat(color: Color, metallic: float, roughness: float) -> StandardMaterial3D:
@@ -309,6 +363,7 @@ func _make_emissive_mat(color: Color, energy: float) -> StandardMaterial3D:
 
 func _init_shared_meshes() -> void:
 	_meshes["deck"] = _box(Vector3(DECK_WIDTH, 0.5, SEGMENT_LENGTH))
+	_meshes["viaduct_walkway"] = _box(Vector3(1.04, 0.16, SEGMENT_LENGTH))
 	_meshes["girder"] = _box(Vector3(8.2, 1.35, SEGMENT_LENGTH))
 	_meshes["parapet"] = _box(Vector3(0.42, 0.72, SEGMENT_LENGTH))
 	_meshes["handrail"] = _box(Vector3(0.08, 0.08, SEGMENT_LENGTH))
@@ -355,12 +410,13 @@ func _build_segment(idx: int) -> Node3D:
 	var seg := Node3D.new()
 	seg.name = "Segment_%d" % idx
 
-	# 1. Elevated concrete viaduct deck, box girder, and safety parapets
-	_add_mesh(seg, _meshes["deck"], _materials["concrete_deck"], Vector3(0.0, -0.25, 0.0))
+	# 1. Elevated semi-wet viaduct trackbed deck, box girder, flanking walkways & safety parapets
+	_add_mesh(seg, _meshes["deck"], _materials["viaduct_wet_deck"], Vector3(0.0, -0.25, 0.0))
 	_add_mesh(seg, _meshes["girder"], _materials["concrete_pier"], Vector3(0.0, -1.15, 0.0))
 
 	for side in [-1.0, 1.0]:
 		var px: float = side * (DECK_WIDTH * 0.5 - 0.21)
+		_add_mesh(seg, _meshes["viaduct_walkway"], _materials["concrete_deck"], Vector3(side * 4.87, 0.08, 0.0))
 		_add_mesh(seg, _meshes["parapet"], _materials["concrete_parapet"], Vector3(px, 0.36, 0.0))
 		_add_mesh(seg, _meshes["handrail"], _materials["gantry_steel"], Vector3(px, 0.92, 0.0))
 		# Safety stripe along inner parapet curb
@@ -368,7 +424,7 @@ func _build_segment(idx: int) -> Node3D:
 			seg,
 			_box(Vector3(0.06, 0.14, SEGMENT_LENGTH)),
 			_materials["hazard_yellow"],
-			Vector3(px - side * 0.22, 0.18, 0.0)
+			Vector3(px - side * 0.22, 0.22, 0.0)
 		)
 
 	# 2. Concrete T-piers down to lower avenue
@@ -376,7 +432,7 @@ func _build_segment(idx: int) -> Node3D:
 		_add_mesh(seg, _meshes["pier_cap"], _materials["concrete_pier"], Vector3(0.0, -1.9, z_off))
 		_add_mesh(seg, _meshes["pier_col"], _materials["concrete_pier"], Vector3(0.0, -5.4, z_off))
 
-	# 3. Three lanes of dark steel rails + cross sleepers
+	# 3. Three lanes of polished smooth steel rails + cross sleepers
 	for lane in [-1, 0, 1]:
 		var lx: float = float(lane) * LANE_WIDTH
 		_add_mesh(seg, _meshes["rail"], _materials["rail_steel"], Vector3(lx - 0.72, 0.07, 0.0))
@@ -384,7 +440,7 @@ func _build_segment(idx: int) -> Node3D:
 		for s in range(-18, 20, 2):
 			_add_mesh(seg, _meshes["sleeper"], _materials["sleeper"], Vector3(lx, 0.02, float(s)))
 
-	# 4. Open lower asphalt avenue + sidewalks + lane markings
+	# 4. Open lower semi-wet asphalt avenue + sidewalks + lane markings
 	_add_mesh(seg, _meshes["avenue"], _materials["asphalt"], Vector3(0.0, AVENUE_Y - 0.2, 0.0))
 	for side in [-1.0, 1.0]:
 		_add_mesh(seg, _meshes["sidewalk"], _materials["concrete_deck"], Vector3(side * 24.5, AVENUE_Y + 0.12, 0.0))
@@ -522,85 +578,37 @@ func _build_railway_gantry(idx: int) -> Node3D:
 
 
 func _populate_skyline(seg: Node3D, idx: int) -> void:
-	var facade_mats: Array[Material] = [
-		_materials["brick_warm"],
-		_materials["concrete_facade_light"],
-		_materials["brick_dark"],
-		_materials["brick_sand"],
-		_materials["concrete_pier"],
-	]
 	for side in [-1.0, 1.0]:
 		for slot in range(2):
 			var seed_val: int = idx * 17 + slot * 7 + (3 if side > 0.0 else 11)
-			var b_width: float = 12.0 + float(seed_val % 5) * 1.4
-			var b_depth: float = 15.5 + float((seed_val * 3) % 4) * 1.1
-			var b_height: float = 28.0 + float((seed_val * 5) % 9) * 3.4
+			var b_width: float = 12.4 + float(seed_val % 5) * 1.3
+			var b_depth: float = 15.8 + float((seed_val * 3) % 4) * 1.0
+			var b_height: float = 30.0 + float((seed_val * 5) % 9) * 3.2
 			var bx: float = side * (21.5 + b_width * 0.5)
 			var bz: float = -10.0 + float(slot) * 20.0
-			var base_mat: Material = facade_mats[seed_val % facade_mats.size()]
 
-			var building := Node3D.new()
+			# Cycle richly across all 3 architectural archetypes; keep facade-billboard
+			# hosts on vertical-envelope archetypes (0 = Glass Tower, 1 = Brick Loft)
+			var has_facade_board: bool = (
+				(slot == 0 and side < 0.0 and (idx == 1 or idx == 4 or idx == 7))
+				or (slot == 1 and side > 0.0 and (idx == 1 or idx == 4 or idx == 7))
+				or (slot == 1 and side < 0.0 and (idx == 0 or idx == 3 or idx == 6))
+			)
+			var archetype_idx: int = (idx * 2 + slot + (1 if side > 0.0 else 0)) % 3
+			if has_facade_board and archetype_idx == 2:
+				archetype_idx = (idx + slot) % 2
+
+			var building: Node3D = CityAssetsBuilder.build_building(
+				archetype_idx,
+				b_width,
+				b_depth,
+				b_height,
+				side,
+				seed_val,
+				_materials
+			)
 			building.position = Vector3(bx, AVENUE_Y, bz)
 			seg.add_child(building)
-
-			# Main architectural tower volume
-			_add_mesh(building, _box(Vector3(b_width, b_height, b_depth)), base_mat, Vector3(0.0, b_height * 0.5, 0.0))
-
-			# Upper stepped penthouse / crown tier for silhouette depth
-			var crown_h: float = 4.2 + float(seed_val % 3) * 1.8
-			_add_mesh(
-				building,
-				_box(Vector3(b_width * 0.72, crown_h, b_depth * 0.72)),
-				_materials["concrete_parapet"],
-				Vector3(0.0, b_height + crown_h * 0.5, 0.0)
-			)
-
-			# Reflective sky-mirroring glass curtain-wall bays facing the avenue
-			var inner_face_x: float = -side * (b_width * 0.5 + 0.08)
-			var glass_h: float = b_height - 5.0
-			_add_mesh(
-				building,
-				_box(Vector3(0.18, glass_h, b_depth * 0.76)),
-				_materials["glass_dark"],
-				Vector3(inner_face_x, 3.0 + glass_h * 0.5, 0.0)
-			)
-
-			# Vertical structural pilasters & horizontal cornice ledges (architectural relief)
-			for p_off in [-0.36, -0.12, 0.12, 0.36]:
-				_add_mesh(
-					building,
-					_box(Vector3(0.45, b_height, 0.55)),
-					_materials["concrete_parapet"],
-					Vector3(inner_face_x - side * 0.16, b_height * 0.5, b_depth * p_off)
-				)
-			var cornice_step: float = 6.5
-			var y_ledge: float = 6.5
-			while y_ledge < b_height:
-				_add_mesh(
-					building,
-					_box(Vector3(0.55, 0.42, b_depth + 0.3)),
-					_materials["concrete_parapet"],
-					Vector3(inner_face_x - side * 0.18, y_ledge, 0.0)
-				)
-				y_ledge += cornice_step
-
-			# Subtle reflective glazed window spandrel accent (daylight, no fake night glow)
-			var accent_y: float = b_height * (0.62 if seed_val % 2 == 0 else 0.48)
-			var accent_z: float = b_depth * (0.16 if seed_val % 2 == 0 else -0.18)
-			_add_mesh(
-				building,
-				_box(Vector3(0.10, 1.45, b_depth * 0.25)),
-				_materials["window_accent"],
-				Vector3(inner_face_x - side * 0.06, accent_y, accent_z)
-			)
-
-			# Rooftop antenna mast
-			_add_mesh(
-				building,
-				_box(Vector3(0.22, 6.5, 0.22)),
-				_materials["gantry_steel"],
-				Vector3(0.0, b_height + crown_h + 3.25, 0.0)
-			)
 
 			# Physically mounted urban billboards on key buildings (facades & rooftop podiums)
 			_attach_building_billboard(building, idx, side, slot, b_width, b_depth, b_height)
@@ -857,7 +865,7 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 		var z_center: float = total_len * 0.5 - TRAIN_CAR_LENGTH * 0.5 - float(c) * (TRAIN_CAR_LENGTH + gap)
 		var is_front: bool = (c == 0)
 		var is_rear: bool = (c == car_count - 1)
-		var car := _build_train_car(is_front, is_rear)
+		var car := _build_train_car(is_front, is_rear, with_ramp and is_front)
 		car.position.z = z_center
 		root.add_child(car)
 
@@ -866,11 +874,11 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 			_add_mesh(
 				root,
 				_box(Vector3(1.85, 2.55, gap + 0.15)),
-				_materials["gantry_steel"],
+				_materials["gantry_steel_dark"],
 				Vector3(0.0, 1.75, z_center - TRAIN_CAR_LENGTH * 0.5 - gap * 0.5)
 			)
 
-	# Walkable inclined boarding ramp attached to +Z front
+	# Walkable inclined diamond-plate boarding ramp attached to +Z front
 	if with_ramp:
 		var ramp_root := Node3D.new()
 		var slope_len: float = sqrt(RAMP_LENGTH * RAMP_LENGTH + TRAIN_HEIGHT * TRAIN_HEIGHT)
@@ -879,7 +887,7 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 		_add_mesh(
 			ramp_root,
 			_box(Vector3(TRAIN_WIDTH - 0.1, 0.22, slope_len)),
-			_materials["train_roof"],
+			_materials["ramp_metal"],
 			Vector3.ZERO,
 			Vector3(slope_angle, 0.0, 0.0)
 		)
@@ -897,93 +905,16 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 	return root
 
 
-func _build_train_car(is_front: bool, is_rear: bool) -> Node3D:
-	var car := Node3D.new()
-	var body_h: float = 2.68
-	var body_y: float = 0.52 + body_h * 0.5
-
-	# Undercarriage chassis & twin bogies sitting cleanly on rails
-	_add_mesh(car, _box(Vector3(1.95, 0.42, TRAIN_CAR_LENGTH - 0.6)), _materials["gantry_steel"], Vector3(0.0, 0.36, 0.0))
-	for bogie_z in [-4.8, 4.8]:
-		_add_mesh(car, _box(Vector3(2.10, 0.38, 2.3)), _materials["wheel_rubber"], Vector3(0.0, 0.28, bogie_z))
-
-	# Main gunmetal metallic PBR fuselage
-	_add_mesh(
-		car,
-		_box(Vector3(TRAIN_WIDTH, body_h, TRAIN_CAR_LENGTH)),
-		_materials["train_gunmetal"],
-		Vector3(0.0, body_y, 0.0)
+func _build_train_car(is_front: bool, is_rear: bool, has_front_ramp: bool = false) -> Node3D:
+	return CityAssetsBuilder.build_train_car(
+		is_front,
+		is_rear,
+		has_front_ramp,
+		TRAIN_CAR_LENGTH,
+		TRAIN_WIDTH,
+		TRAIN_HEIGHT,
+		_materials
 	)
-
-	# Walkable ribbed metallic roof deck at y = TRAIN_HEIGHT (3.25m)
-	_add_mesh(
-		car,
-		_box(Vector3(TRAIN_WIDTH - 0.12, 0.12, TRAIN_CAR_LENGTH - 0.15)),
-		_materials["train_roof"],
-		Vector3(0.0, TRAIN_HEIGHT - 0.06, 0.0)
-	)
-	# Low-profile rooftop HVAC ribs (kept flush so runner feet look clean on roof)
-	for hvac_z in [-4.5, 0.0, 4.5]:
-		_add_mesh(
-			car,
-			_box(Vector3(1.45, 0.08, 2.2)),
-			_materials["gantry_steel"],
-			Vector3(0.0, TRAIN_HEIGHT + 0.02, hvac_z)
-		)
-
-	# Iconic Blaugrana livery stripes along both sides (Blue + Garnet + Gold pinstripe)
-	for side in [-1.0, 1.0]:
-		var sx: float = side * (TRAIN_WIDTH * 0.5 + 0.02)
-		_add_mesh(car, _box(Vector3(0.04, 0.42, TRAIN_CAR_LENGTH - 0.1)), _materials["blaugrana_blue"], Vector3(sx, 1.38, 0.0))
-		_add_mesh(car, _box(Vector3(0.04, 0.38, TRAIN_CAR_LENGTH - 0.1)), _materials["blaugrana_garnet"], Vector3(sx, 0.96, 0.0))
-		_add_mesh(car, _box(Vector3(0.05, 0.09, TRAIN_CAR_LENGTH - 0.05)), _materials["blaugrana_gold"], Vector3(sx, 1.63, 0.0))
-
-		# Continuous reflective dark glass passenger window band
-		_add_mesh(
-			car,
-			_box(Vector3(0.05, 0.92, TRAIN_CAR_LENGTH - 1.4)),
-			_materials["glass_dark"],
-			Vector3(sx, 2.26, 0.0)
-		)
-		# Metallic window mullions/pillars for architectural detail
-		for wz in [-5.4, -2.7, 0.0, 2.7, 5.4]:
-			_add_mesh(
-				car,
-				_box(Vector3(0.08, 0.98, 0.24)),
-				_materials["train_gunmetal"],
-				Vector3(sx, 2.26, wz)
-			)
-
-	# Front aerodynamic cab facing +Z (toward the camera / runner)
-	if is_front:
-		var fz: float = TRAIN_CAR_LENGTH * 0.5
-		# Sloped dark reflective windshield
-		_add_mesh(
-			car,
-			_box(Vector3(TRAIN_WIDTH - 0.24, 1.15, 0.28)),
-			_materials["glass_dark"],
-			Vector3(0.0, 2.26, fz + 0.06),
-			Vector3(-14.0, 0.0, 0.0)
-		)
-		# Front metallic nose bumper + Blaugrana chevron bar
-		_add_mesh(car, _box(Vector3(TRAIN_WIDTH + 0.04, 0.44, 0.34)), _materials["gantry_steel"], Vector3(0.0, 0.72, fz + 0.14))
-		_add_mesh(car, _box(Vector3(TRAIN_WIDTH - 0.16, 0.26, 0.10)), _materials["blaugrana_blue"], Vector3(0.0, 1.46, fz + 0.06))
-		_add_mesh(car, _box(Vector3(TRAIN_WIDTH - 0.16, 0.22, 0.10)), _materials["blaugrana_garnet"], Vector3(0.0, 1.22, fz + 0.06))
-
-		# Twin HDR emissive LED headlights (glow cleanly with ACES HDR threshold 1.25)
-		for hx in [-0.74, 0.74]:
-			_add_mesh(car, _box(Vector3(0.42, 0.22, 0.14)), _materials["headlight_hdr"], Vector3(hx, 1.06, fz + 0.10))
-		# Destination LED bar above windshield
-		_add_mesh(car, _box(Vector3(1.18, 0.18, 0.10)), _materials["dest_led_amber"], Vector3(0.0, 2.98, fz + 0.04))
-
-	# Rear cab taillights facing -Z
-	if is_rear:
-		var rz: float = -TRAIN_CAR_LENGTH * 0.5
-		_add_mesh(car, _box(Vector3(TRAIN_WIDTH - 0.30, 1.05, 0.12)), _materials["glass_dark"], Vector3(0.0, 2.26, rz - 0.04))
-		for rx in [-0.74, 0.74]:
-			_add_mesh(car, _box(Vector3(0.40, 0.20, 0.12)), _materials["taillight_hdr"], Vector3(rx, 1.08, rz - 0.06))
-
-	return car
 
 
 func _build_lower_traffic() -> void:

@@ -201,8 +201,9 @@ func _load_mixamo_runner() -> void:
 			var uniform_scale: float = TARGET_HEIGHT_M / aabb.size.y
 			model_root.scale = Vector3.ONE * uniform_scale
 			model_root.position.y = -aabb.position.y * uniform_scale
-		mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		_configure_runner_materials(mesh_node)
+
+	# Recursively enforce 100% solid/opaque materials on every MeshInstance3D surface
+	_configure_runner_materials_recursive(model_root)
 
 	# Build unified AnimationLibrary ("Run", "Jump", "Roll") on the runner's AnimationPlayer
 	_anim_player = _find_animation_player(model_root)
@@ -231,18 +232,75 @@ func _load_mixamo_runner() -> void:
 	_play_anim("Run", 0.0)
 
 
+func _configure_runner_materials_recursive(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mesh_node := node as MeshInstance3D
+		mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		if mesh_node.mesh != null:
+			_configure_runner_materials(mesh_node)
+	for child in node.get_children():
+		_configure_runner_materials_recursive(child)
+
+
 func _configure_runner_materials(mesh_node: MeshInstance3D) -> void:
-	for s in range(mesh_node.mesh.get_surface_count()):
-		var mat: Material = mesh_node.mesh.surface_get_material(s)
-		if mat is BaseMaterial3D:
-			var bm := mat.duplicate() as BaseMaterial3D
-			bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-			# Keep Mixamo character readable in sky-lit shadows without crushed dark albedos
-			if bm.albedo_texture == null and bm.albedo_color.get_luminance() < 0.25:
-				bm.albedo_color = bm.albedo_color.lightened(0.28)
-			bm.roughness = clampf(bm.roughness, 0.35, 0.85)
-			bm.metallic = minf(bm.metallic, 0.35)
-			mesh_node.set_surface_override_material(s, bm)
+	var mesh_name_l: String = mesh_node.name.to_lower()
+	var array_mesh: ArrayMesh = mesh_node.mesh as ArrayMesh
+	for surface_idx in range(mesh_node.mesh.get_surface_count()):
+		var src_mat: Material = mesh_node.get_active_material(surface_idx)
+		if src_mat == null:
+			src_mat = mesh_node.mesh.surface_get_material(surface_idx)
+		var mat: StandardMaterial3D
+		if src_mat is StandardMaterial3D:
+			mat = src_mat.duplicate() as StandardMaterial3D
+		elif src_mat is BaseMaterial3D:
+			var bm := src_mat.duplicate() as BaseMaterial3D
+			_apply_opaque_rules(bm, mesh_name_l, array_mesh, surface_idx)
+			mesh_node.set_surface_override_material(surface_idx, bm)
+			continue
+		else:
+			mat = StandardMaterial3D.new()
+		_apply_opaque_rules(mat, mesh_name_l, array_mesh, surface_idx)
+		mesh_node.set_surface_override_material(surface_idx, mat)
+
+
+func _apply_opaque_rules(
+	mat: BaseMaterial3D,
+	mesh_name_l: String,
+	array_mesh: ArrayMesh,
+	surface_idx: int
+) -> void:
+	var mat_name_l: String = mat.resource_name.to_lower()
+	var surf_name_l: String = array_mesh.surface_get_name(surface_idx).to_lower() if array_mesh != null else ""
+	var combined_name: String = "%s %s %s" % [mesh_name_l, mat_name_l, surf_name_l]
+	var is_cutout_hair: bool = (
+		combined_name.contains("hair")
+		or combined_name.contains("lash")
+		or combined_name.contains("brow")
+		or combined_name.contains("eyelash")
+	)
+
+	if is_cutout_hair:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		mat.alpha_scissor_threshold = 0.45
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	else:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+		mat.cull_mode = BaseMaterial3D.CULL_BACK
+		mat.albedo_color.a = 1.0
+
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	# Keep Mixamo character readable in sky-lit shadows without crushed dark albedos
+	if mat.albedo_texture == null and mat.albedo_color.get_luminance() < 0.25:
+		mat.albedo_color = Color(
+			mat.albedo_color.lightened(0.28).r,
+			mat.albedo_color.lightened(0.28).g,
+			mat.albedo_color.lightened(0.28).b,
+			1.0 if not is_cutout_hair else mat.albedo_color.a
+		)
+	mat.roughness = clampf(mat.roughness, 0.35, 0.85)
+	mat.metallic = minf(mat.metallic, 0.35)
 
 
 func _extract_primary_clip(ap: AnimationPlayer) -> Animation:
