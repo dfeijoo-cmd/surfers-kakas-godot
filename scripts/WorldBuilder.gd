@@ -141,8 +141,9 @@ func _trigger_reflection_probe_bake() -> void:
 		probe.interior = false
 		probe.box_projection = true
 		probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
-		probe.intensity = 1.35
-		probe.max_distance = 160.0
+		probe.intensity = 1.55
+		probe.max_distance = 200.0
+		probe.size = Vector3(110.0, 64.0, 240.0)
 		probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
 		_probe_refresh_frames = 3
 
@@ -186,20 +187,71 @@ func _make_pbr_mat(
 func _init_materials() -> void:
 	# Concrete & viaduct structural PBR (meter-proportional local triplanar, normal_scale 1.1-1.4)
 	_materials["concrete_deck"] = _make_pbr_mat(
-		"concrete", Color(0.80, 0.80, 0.78), Vector3(0.18, 0.18, 0.18), 0.04, 0.82, 1.15, true
+		"concrete", Color(0.72, 0.72, 0.70), Vector3(0.18, 0.18, 0.18), 0.04, 0.84, 1.18, true
 	)
 	_materials["concrete_pier"] = _make_pbr_mat(
-		"concrete", Color(0.66, 0.68, 0.70), Vector3(0.22, 0.22, 0.22), 0.04, 0.86, 1.25, true
+		"concrete", Color(0.50, 0.52, 0.55), Vector3(0.22, 0.22, 0.22), 0.04, 0.86, 1.25, true
 	)
 	_materials["concrete_parapet"] = _make_pbr_mat(
-		"concrete", Color(0.76, 0.77, 0.78), Vector3(0.25, 0.25, 0.25), 0.05, 0.80, 1.15, true
+		"concrete", Color(0.64, 0.65, 0.66), Vector3(0.25, 0.25, 0.25), 0.05, 0.82, 1.18, true
 	)
 	_materials["concrete_plinth"] = _make_pbr_mat(
-		"concrete", Color(0.58, 0.60, 0.62), Vector3(0.45, 0.45, 0.45), 0.04, 0.88, 1.30, true
+		"concrete", Color(0.46, 0.48, 0.50), Vector3(0.45, 0.45, 0.45), 0.04, 0.88, 1.30, true
 	)
-	_materials["concrete_facade_light"] = _make_pbr_mat(
-		"concrete", Color(0.80, 0.80, 0.78), Vector3(0.14, 0.14, 0.14), 0.03, 0.80, 1.15, true
+
+	# 6 diverse realistic architectural facade palettes (varied albedo, roughness & UV scale)
+	# 1) Charcoal architectural concrete
+	_materials["facade_charcoal_concrete"] = _make_pbr_mat(
+		"concrete", Color(0.30, 0.32, 0.35), Vector3(0.16, 0.16, 0.16), 0.06, 0.84, 1.28, true
 	)
+	# 2) Weathered warm stone / limestone concrete
+	_materials["facade_warm_stone"] = _make_pbr_mat(
+		"concrete", Color(0.62, 0.57, 0.50), Vector3(0.13, 0.13, 0.13), 0.03, 0.88, 1.32, true
+	)
+	# 3) Aged sober reddish-brown brick (restrained, never garish orange)
+	_materials["facade_aged_brick"] = _make_pbr_mat(
+		"brick", Color(0.48, 0.30, 0.25), Vector3(0.19, 0.19, 0.19), 0.03, 0.87, 1.35, true
+	)
+	# 4) Urban weathered terracotta
+	_materials["facade_terracotta"] = _make_pbr_mat(
+		"brick", Color(0.58, 0.39, 0.31), Vector3(0.15, 0.15, 0.15), 0.04, 0.83, 1.30, true
+	)
+	# 5) Industrial ash / slate aged brick
+	_materials["facade_slate_brick"] = _make_pbr_mat(
+		"brick", Color(0.40, 0.37, 0.35), Vector3(0.21, 0.21, 0.21), 0.05, 0.89, 1.32, true
+	)
+	# 6) Smoked blue-steel glass tower cladding
+	var steel_tower: StandardMaterial3D = _make_pbr_mat(
+		"metal", Color(0.20, 0.27, 0.36), Vector3(0.20, 0.20, 0.20), 0.64, 0.32, 1.12, true
+	)
+	steel_tower.clearcoat_enabled = true
+	steel_tower.clearcoat = 0.48
+	steel_tower.clearcoat_roughness = 0.18
+	_materials["facade_steel_glass_tower"] = steel_tower
+
+	# Grounded architectural trims (replacing flat bright white frames/sills)
+	_materials["concrete_trim_charcoal"] = _make_pbr_mat(
+		"concrete", Color(0.36, 0.38, 0.42), Vector3(0.24, 0.24, 0.24), 0.06, 0.82, 1.22, true
+	)
+	_materials["concrete_trim_warm"] = _make_pbr_mat(
+		"concrete", Color(0.54, 0.50, 0.45), Vector3(0.22, 0.22, 0.22), 0.04, 0.84, 1.22, true
+	)
+
+	# Simulated architectural Ambient Occlusion (contact shadows for Mobile Vulkan without SSAO)
+	var ao_shadow: StandardMaterial3D = _make_pbr_mat(
+		"concrete", Color(0.075, 0.085, 0.105), Vector3(0.35, 0.35, 0.35), 0.02, 0.96, 1.10, true
+	)
+	ao_shadow.metallic_specular = 0.12
+	_materials["ao_contact_shadow"] = ao_shadow
+	_materials["ao_plinth_dark"] = _make_pbr_mat(
+		"concrete", Color(0.18, 0.19, 0.21), Vector3(0.38, 0.38, 0.38), 0.04, 0.90, 1.30, true
+	)
+
+	# Backward-compatible aliases mapped to the upgraded sober palettes
+	_materials["concrete_facade_light"] = _materials["facade_warm_stone"]
+	_materials["brick_warm"] = _materials["facade_aged_brick"]
+	_materials["brick_dark"] = _materials["facade_slate_brick"]
+	_materials["brick_sand"] = _materials["facade_terracotta"]
 
 	# Semi-wet reflective asphalt/trackbed shader (dry ~0.82 roughness, wet puddles ~0.08 + clearcoat 0.90)
 	var asphalt_diff: Texture2D = _load_tex("res://assets/textures/asphalt/diff.jpg")
@@ -231,46 +283,35 @@ func _init_materials() -> void:
 	# Smooth polished steel rails (no diamond-plate texture) catching sunlight
 	_materials["rail_steel"] = CityAssetsBuilder.create_polished_rail_material()
 	_materials["sleeper"] = _make_pbr_mat(
-		"concrete", Color(0.48, 0.46, 0.44), Vector3(0.50, 0.50, 0.50), 0.03, 0.88, 1.20, true
+		"concrete", Color(0.46, 0.44, 0.42), Vector3(0.50, 0.50, 0.50), 0.03, 0.88, 1.20, true
 	)
 
-	# Modern brushed train fuselage, corrugated roof, aluminum trims & diamond-plate boarding ramps
-	var train_steel := StandardMaterial3D.new()
-	train_steel.albedo_color = Color(0.54, 0.58, 0.63, 1.0)
-	train_steel.metallic = 0.84
-	train_steel.roughness = 0.22
-	train_steel.clearcoat_enabled = true
-	train_steel.clearcoat = 0.45
-	train_steel.clearcoat_roughness = 0.16
-	train_steel.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_materials["train_steel"] = train_steel
+	# Railway metallic clearcoat paint (metallic 0.58, roughness 0.22, clearcoat 0.88) + brushed PBR normals
+	_materials["train_steel"] = CityAssetsBuilder.create_train_metallic_paint_material(
+		Color(0.62, 0.66, 0.71, 1.0), 0.58, 0.22, 0.88, 0.08, 0.35
+	)
+	_materials["train_roof"] = CityAssetsBuilder.create_train_metallic_paint_material(
+		Color(0.48, 0.52, 0.57, 1.0), 0.58, 0.26, 0.72, 0.12, 0.35
+	)
+	_materials["aluminum_trim"] = CityAssetsBuilder.create_train_metallic_paint_material(
+		Color(0.74, 0.78, 0.82, 1.0), 0.84, 0.20, 0.82, 0.09, 0.28
+	)
 
-	var train_roof := StandardMaterial3D.new()
-	train_roof.albedo_color = Color(0.50, 0.54, 0.58, 1.0)
-	train_roof.metallic = 0.76
-	train_roof.roughness = 0.30
-	train_roof.clearcoat_enabled = true
-	train_roof.clearcoat = 0.25
-	train_roof.clearcoat_roughness = 0.22
-	train_roof.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_materials["train_roof"] = train_roof
+	# Dark anodized aluminum (#1D2229) & urban bronze window frames (metallic 0.78, roughness 0.28)
+	_materials["aluminum_dark"] = CityAssetsBuilder.create_anodized_frame_material(
+		Color(0.113725, 0.133333, 0.160784, 1.0)
+	)
+	_materials["bronze_urban"] = CityAssetsBuilder.create_anodized_frame_material(
+		Color(0.145, 0.129, 0.114, 1.0)
+	)
 
-	var alu_trim := StandardMaterial3D.new()
-	alu_trim.albedo_color = Color(0.76, 0.79, 0.83, 1.0)
-	alu_trim.metallic = 0.88
-	alu_trim.roughness = 0.20
-	alu_trim.clearcoat_enabled = true
-	alu_trim.clearcoat = 0.35
-	alu_trim.clearcoat_roughness = 0.16
-	alu_trim.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_materials["aluminum_trim"] = alu_trim
-
-	var alu_dark := StandardMaterial3D.new()
-	alu_dark.albedo_color = Color(0.14, 0.16, 0.19, 1.0)
-	alu_dark.metallic = 0.78
-	alu_dark.roughness = 0.26
-	alu_dark.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_materials["aluminum_dark"] = alu_dark
+	# Crisp dark door/panel seam gaskets & dark oiled steel bogies/wheels
+	var panel_seam := _make_solid_mat(Color(0.06, 0.075, 0.095), 0.20, 0.88)
+	panel_seam.metallic_specular = 0.15
+	_materials["panel_seam_dark"] = panel_seam
+	var metal_nor: Texture2D = _load_tex("res://assets/textures/metal/nor.jpg")
+	var metal_rough: Texture2D = _load_tex("res://assets/textures/metal/rough.jpg")
+	_materials["oiled_steel_bogie"] = CityAssetsBuilder.create_oiled_steel_material(metal_nor, metal_rough)
 
 	# Diamond-plate metal preserved for boarding ramps & galvanized truss gantries
 	_materials["ramp_metal"] = _make_pbr_mat(
@@ -283,24 +324,23 @@ func _init_materials() -> void:
 		"metal", Color(0.24, 0.27, 0.31), Vector3(0.45, 0.45, 0.45), 0.80, 0.36, 1.15, true
 	)
 
-	# Architectural brick facade variants (normal_scale 1.25-1.35 for crisp relief)
-	_materials["brick_warm"] = _make_pbr_mat(
-		"brick", Color(0.84, 0.58, 0.46), Vector3(0.18, 0.18, 0.18), 0.03, 0.84, 1.35, true
-	)
-	_materials["brick_dark"] = _make_pbr_mat(
-		"brick", Color(0.54, 0.49, 0.47), Vector3(0.18, 0.18, 0.18), 0.04, 0.86, 1.30, true
-	)
-	_materials["brick_sand"] = _make_pbr_mat(
-		"brick", Color(0.82, 0.74, 0.63), Vector3(0.18, 0.18, 0.18), 0.03, 0.82, 1.25, true
-	)
-
-	# Highly reflective dark curtain-wall & windshield glass (#0F1C2E, clearcoat 1.0, roughness 0.06)
+	# Mirror-dark architectural windows (#0B1624) + sparse warm interiors + mirror train glass
 	_materials["glass_dark"] = CityAssetsBuilder.create_reflective_glass_material()
+	_materials["glass_warm_interior"] = CityAssetsBuilder.create_warm_interior_glass_material()
+	_materials["glass_curtain_tint"] = CityAssetsBuilder.create_curtain_glass_material()
+	_materials["train_glass"] = CityAssetsBuilder.create_train_glass_material()
+	_materials["train_interior_strip"] = _make_emissive_mat(Color(0.96, 0.82, 0.56), 0.55)
 
-	# Realistic painted/livery finishes for trains & markings
-	_materials["blaugrana_blue"] = _make_solid_mat(Color(0.05, 0.30, 0.62), 0.48, 0.26)
-	_materials["blaugrana_garnet"] = _make_solid_mat(Color(0.62, 0.06, 0.24), 0.48, 0.26)
-	_materials["blaugrana_gold"] = _make_solid_mat(Color(0.90, 0.71, 0.12), 0.62, 0.22)
+	# Lacquered metallic railway livery finishes (matching clearcoat 0.88 + brushed PBR normals)
+	_materials["blaugrana_blue"] = CityAssetsBuilder.create_train_metallic_paint_material(
+		Color(0.06, 0.24, 0.54, 1.0), 0.58, 0.22, 0.88, 0.08, 0.30
+	)
+	_materials["blaugrana_garnet"] = CityAssetsBuilder.create_train_metallic_paint_material(
+		Color(0.50, 0.07, 0.19, 1.0), 0.58, 0.22, 0.88, 0.08, 0.30
+	)
+	_materials["blaugrana_gold"] = CityAssetsBuilder.create_train_metallic_paint_material(
+		Color(0.78, 0.61, 0.18, 1.0), 0.66, 0.20, 0.88, 0.08, 0.26
+	)
 	_materials["road_stripe"] = _make_solid_mat(Color(0.88, 0.88, 0.85), 0.0, 0.78)
 	_materials["hazard_yellow"] = _make_solid_mat(Color(0.86, 0.68, 0.14), 0.08, 0.56)
 	_materials["wheel_rubber"] = _make_solid_mat(Color(0.12, 0.12, 0.13), 0.08, 0.82)
@@ -316,10 +356,10 @@ func _init_materials() -> void:
 	_materials["sign_face_blaugrana_garnet"] = _make_sign_face_mat(Color(0.48, 0.08, 0.20), 0.14)
 	_materials["sign_face_dark_slate"] = _make_sign_face_mat(Color(0.14, 0.18, 0.24), 0.12)
 
-	# Vehicle LED lights (controlled HDR for ACES 1.45 glow threshold)
-	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.96, 0.88), 2.35)
-	_materials["taillight_hdr"] = _make_emissive_mat(Color(0.98, 0.14, 0.10), 2.15)
-	_materials["dest_led_amber"] = _make_emissive_mat(Color(1.0, 0.78, 0.18), 1.65)
+	# Crisp vehicle LED lights (controlled HDR for ACES 1.45 glow threshold)
+	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.97, 0.90), 3.20)
+	_materials["taillight_hdr"] = _make_emissive_mat(Color(1.0, 0.12, 0.08), 2.60)
+	_materials["dest_led_amber"] = _make_emissive_mat(Color(1.0, 0.78, 0.18), 1.85)
 
 	# Metallic traffic car paints
 	_materials["car_silver"] = _make_solid_mat(Color(0.74, 0.77, 0.81), 0.78, 0.22)
@@ -390,6 +430,7 @@ func _add_mesh(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3, rot_deg:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	mi.position = pos
 	if rot_deg != Vector3.ZERO:
 		mi.rotation_degrees = rot_deg
@@ -476,6 +517,7 @@ func _add_strut(
 	var mi := MeshInstance3D.new()
 	mi.mesh = _box(Vector3(thickness, length, thickness))
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	mi.position = mid
 	var up_dir: Vector3 = dir / length
 	var ref: Vector3 = Vector3.FORWARD if absf(up_dir.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT

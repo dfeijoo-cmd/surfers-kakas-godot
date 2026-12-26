@@ -29,16 +29,21 @@ const RUN_ANIM_SPEED_MAX: float = 1.65
 const FOV_MIN: float = 68.0
 const FOV_MAX: float = 77.0
 const FOV_LERP_SPEED: float = 5.0
+const PROBE_SYNC_INTERVAL_M: float = 25.0
+const PROBE_HEIGHT_Y: float = 11.0
+const PROBE_FORWARD_OFFSET_Z: float = -42.0
 
 @export var world_builder_path: NodePath = NodePath("../WorldBuilder")
 @export var camera_path: NodePath = NodePath("../MainCamera")
 @export var status_label_path: NodePath = NodePath("../HUD/TopBar/VBox/StatusLabel")
+@export var reflection_probe_path: NodePath = NodePath("../ReflectionProbe")
 
 var camera_override: bool = false
 
 var _world_builder: WorldBuilder
 var _camera: Camera3D
 var _status_label: Label
+var _reflection_probe: ReflectionProbe
 var _visual_root: Node3D
 var _anim_player: AnimationPlayer
 
@@ -51,6 +56,9 @@ var _roll_timer: float = 0.0
 var _fast_dropping: bool = false
 var _bank_angle: float = 0.0
 var _current_speed: float = INITIAL_SPEED
+var _last_probe_refresh_dist: float = 0.0
+var _last_probe_sync_z: float = 0.0
+var _probe_rebake_frames: int = 0
 
 var _touch_active: bool = false
 var _touch_start: Vector2 = Vector2.ZERO
@@ -61,6 +69,7 @@ func _ready() -> void:
 	_world_builder = get_node_or_null(world_builder_path) as WorldBuilder
 	_camera = get_node_or_null(camera_path) as Camera3D
 	_status_label = get_node_or_null(status_label_path) as Label
+	_reflection_probe = get_node_or_null(reflection_probe_path) as ReflectionProbe
 
 	if _world_builder != null:
 		_world_builder.set_scroll_speed(_current_speed)
@@ -72,6 +81,7 @@ func _ready() -> void:
 	add_child(_visual_root)
 
 	_load_mixamo_runner()
+	_init_reflection_probe_tracking()
 	_snap_camera_immediately()
 
 
@@ -176,12 +186,53 @@ func _process(delta: float) -> void:
 	if not camera_override and _camera != null:
 		_update_camera(delta)
 
+	# 5b. Keep ReflectionProbe synced to runner Z and refresh cubemap every ~25 m (60 FPS friendly)
+	_update_dynamic_reflection_probe(dist_f)
+
 	# 6. Update minimal HUD telemetry
 	if _status_label != null:
 		var lane_name: String = ["LEFT", "CENTER", "RIGHT"][_current_lane + 1]
 		var state_name: String = "ROOF" if position.y > 1.5 else ("ROLL" if _is_rolling else ("JUMP" if not _is_grounded else "RUN"))
 		var dist_m: int = int(dist_f)
 		_status_label.text = "LANE %s · %s · %d m · %d m/s" % [lane_name, state_name, dist_m, int(roundf(_current_speed))]
+
+
+func _init_reflection_probe_tracking() -> void:
+	if _reflection_probe == null:
+		return
+	_reflection_probe.interior = false
+	_reflection_probe.box_projection = true
+	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+	_reflection_probe.intensity = 1.55
+	_reflection_probe.max_distance = 200.0
+	_reflection_probe.size = Vector3(110.0, 64.0, 240.0)
+	_reflection_probe.position = Vector3(0.0, PROBE_HEIGHT_Y, position.z + PROBE_FORWARD_OFFSET_Z)
+	_last_probe_sync_z = position.z
+	_last_probe_refresh_dist = _world_builder.get_distance_traveled() if _world_builder != null else 0.0
+	_probe_rebake_frames = 0
+
+
+func _update_dynamic_reflection_probe(dist_f: float) -> void:
+	if _reflection_probe == null:
+		return
+	var target_z: float = position.z + PROBE_FORWARD_OFFSET_Z
+	if absf(_reflection_probe.position.z - target_z) > 0.01:
+		_reflection_probe.position.z = target_z
+
+	if _probe_rebake_frames > 0:
+		_probe_rebake_frames -= 1
+		if _probe_rebake_frames == 0:
+			_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+		return
+
+	var dist_delta: float = absf(dist_f - _last_probe_refresh_dist)
+	var z_delta: float = absf(position.z - _last_probe_sync_z)
+	if dist_delta >= PROBE_SYNC_INTERVAL_M or z_delta >= PROBE_SYNC_INTERVAL_M:
+		_last_probe_refresh_dist = dist_f
+		_last_probe_sync_z = position.z
+		_reflection_probe.position = Vector3(0.0, PROBE_HEIGHT_Y, target_z)
+		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
+		_probe_rebake_frames = 1
 
 
 func _load_mixamo_runner() -> void:
@@ -233,6 +284,8 @@ func _load_mixamo_runner() -> void:
 
 
 func _configure_runner_materials_recursive(node: Node) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	if node is MeshInstance3D:
 		var mesh_node := node as MeshInstance3D
 		mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
