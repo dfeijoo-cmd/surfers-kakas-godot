@@ -1294,3 +1294,78 @@ static func build_train_car(
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	car.add_child(mi)
 	return car
+
+
+## Generates a crisp reflective yellow/black diagonal hazard stripe material for railway barriers.
+static func create_hazard_stripe_material() -> StandardMaterial3D:
+	var w: int = 128
+	var h: int = 64
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var col_yellow := Color(0.96, 0.78, 0.08, 1.0)
+	var col_black := Color(0.08, 0.09, 0.11, 1.0)
+	for py in range(h):
+		for px in range(w):
+			var band: int = int(floor(float(px + py) / 24.0))
+			img.set_pixel(px, py, col_yellow if (band % 2 == 0) else col_black)
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = tex
+	mat.roughness = 0.28
+	mat.metallic = 0.14
+	mat.clearcoat_enabled = true
+	mat.clearcoat = 0.65
+	mat.clearcoat_roughness = 0.18
+	mat.uv1_scale = Vector3(2.4, 1.0, 1.0)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	return mat
+
+
+## Attaches sober front destination & side metallic header signage ("EXPRESO LOS KAKA'S" / "LÍNEA BARÇA")
+## onto a train car without neon glow, complementing the lacquered Blaugrana & gold livery bands.
+static func attach_train_livery_signage(
+	car: Node3D,
+	is_front: bool,
+	has_front_ramp: bool,
+	car_length: float,
+	train_width: float,
+	variant_idx: int
+) -> void:
+	var half_w: float = train_width * 0.5
+	var half_l: float = car_length * 0.5
+	var side_title: String = "EXPRESO LOS KAKA'S" if (variant_idx % 2 == 0) else "LÍNEA BARÇA · LOS KAKA'S"
+	var front_title: String = "EXPRESO LOS KAKA'S" if (variant_idx % 2 == 0) else "LÍNEA BARÇA"
+
+	# Sober lateral metallic cantrail lettering on both flanks above the windows
+	for side in [-1.0, 1.0]:
+		var side_lbl := Label3D.new()
+		side_lbl.name = "TrainSideSign_%s" % ("R" if side > 0.0 else "L")
+		side_lbl.text = side_title
+		side_lbl.font_size = 34
+		side_lbl.outline_size = 6
+		side_lbl.outline_modulate = Color(0.05, 0.08, 0.14, 0.92)
+		side_lbl.modulate = Color(0.97, 0.90, 0.54, 1.0)
+		side_lbl.shaded = true
+		side_lbl.double_sided = false
+		side_lbl.pixel_size = 0.0052
+		side_lbl.position = Vector3(side * (half_w + 0.025), 2.95, 0.0)
+		side_lbl.rotation_degrees = Vector3(0.0, 90.0 if side > 0.0 else -90.0, 0.0)
+		car.add_child(side_lbl)
+
+	# Front cab destination brow sign (+Z facing runner/camera)
+	if is_front:
+		var nose_ext: float = 0.24 if has_front_ramp else 0.52
+		var front_lbl := Label3D.new()
+		front_lbl.name = "TrainFrontDestination"
+		front_lbl.text = front_title
+		front_lbl.font_size = 30
+		front_lbl.outline_size = 5
+		front_lbl.outline_modulate = Color(0.08, 0.06, 0.03, 0.95)
+		front_lbl.modulate = Color(1.0, 0.88, 0.38, 1.0)
+		front_lbl.shaded = false
+		front_lbl.double_sided = false
+		front_lbl.pixel_size = 0.0036
+		front_lbl.position = Vector3(0.0, 2.92, half_l + 0.245 + nose_ext * 0.18)
+		car.add_child(front_lbl)
+

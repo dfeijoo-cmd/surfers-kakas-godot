@@ -33,15 +33,16 @@ const POOL_SIZE: int = 32
 const VFX_POOL_SIZE: int = 8
 const FLOAT_LABEL_POOL_SIZE: int = 10
 
-const GROUND_ITEM_Y: float = 0.94
-const ROOF_ITEM_Y: float = TRAIN_HEIGHT + 0.94
+const ITEM_VISUAL_SCALE: float = 2.0
+const GROUND_ITEM_Y: float = 1.18
+const ROOF_ITEM_Y: float = TRAIN_HEIGHT + 1.18
 const SPAWN_HORIZON_Z: float = -238.0
 const RECYCLE_BEHIND_Z: float = 8.0
 
-const CAPTURE_HALF_X: float = 1.18
-const CAPTURE_HALF_Z: float = 1.25
-const CAPTURE_Y_MIN_OFF: float = -0.25
-const CAPTURE_Y_MAX_OFF: float = 2.10
+const CAPTURE_HALF_X: float = 1.24
+const CAPTURE_HALF_Z: float = 1.32
+const CAPTURE_Y_MIN_OFF: float = -0.35
+const CAPTURE_Y_MAX_OFF: float = 2.25
 const CAPTURE_TWEEN_DURATION: float = 0.18
 const SHOCKWAVE_DURATION: float = 0.22
 
@@ -56,11 +57,13 @@ const GROUP_GAPS_M: Array[float] = [40.0, 46.0, 38.0, 50.0, 44.0, 52.0, 37.0]
 @export var runner_path: NodePath = NodePath("../Runner")
 @export var camera_path: NodePath = NodePath("../MainCamera")
 @export var hud_layer_path: NodePath = NodePath("../HUD")
+@export var game_ui_path: NodePath = NodePath("../HUD")
 
 var _world_builder: WorldBuilder
 var _runner: RunnerController
 var _camera: Camera3D
 var _hud_layer: CanvasLayer
+var _game_ui: GameUI
 
 var _items_container: Node3D
 var _vfx_container: Node3D
@@ -91,6 +94,8 @@ var _callout_interval_idx: int = 0
 var _next_callout_at: int = 8
 var _callout_phrase_idx: int = 0
 var _total_collected: int = 0
+var _is_playing: bool = false
+var _is_paused: bool = false
 
 
 func _ready() -> void:
@@ -98,6 +103,7 @@ func _ready() -> void:
 	_runner = get_node_or_null(runner_path) as RunnerController
 	_camera = get_node_or_null(camera_path) as Camera3D
 	_hud_layer = get_node_or_null(hud_layer_path) as CanvasLayer
+	_game_ui = get_node_or_null(game_ui_path) as GameUI
 
 	_items_container = Node3D.new()
 	_items_container.name = "CollectiblePool"
@@ -114,8 +120,65 @@ func _ready() -> void:
 	_spawn_initial_groups()
 
 
+func set_playing(playing: bool) -> void:
+	_is_playing = playing
+
+
+func set_paused(paused: bool) -> void:
+	_is_paused = paused
+	var p_scale: float = 0.0 if paused else 1.0
+	for entry in _vfx_pool:
+		var gpu: GPUParticles3D = entry["particles"]
+		if gpu != null:
+			gpu.speed_scale = p_scale
+
+
+func reset_for_new_run() -> void:
+	_is_paused = false
+	_is_playing = true
+	_total_collected = 0
+	_streak_counter = 0
+	_callout_interval_idx = 0
+	var reduction: int = _runner.get_streak_step_reduction() if _runner != null else 0
+	_next_callout_at = maxi(4, CALLOUT_INTERVALS[0] - reduction)
+	for slot in _item_pool:
+		_deactivate_slot(slot)
+	_spawn_initial_groups()
+	set_paused(false)
+
+
+## Adds bonus points (from Power-Ups like Grade 7.0 coins or smashed barriers),
+## spawns a floating HUD score popup, and optionally displays a callout banner.
+func add_bonus_points(amount: int, label_text: String = "") -> void:
+	if amount > 0 and _runner != null:
+		_runner.add_score(amount)
+		var popup_pos: Vector3 = _runner.get_chest_world_position() + Vector3(0.0, 0.55, 0.0)
+		_spawn_floating_score(popup_pos, amount, ItemType.SOCCER_BARCA)
+	if label_text != "":
+		if label_text.begins_with("+"):
+			return
+		if _game_ui != null:
+			_game_ui.show_callout(label_text, Color("#4DD8FF") if label_text.contains("BARRERA") else Color("#F5C542"))
+		else:
+			_show_streak_callout(label_text)
+
+
 func _process(delta: float) -> void:
+	if _is_paused:
+		return
+
 	_elapsed_time += delta
+	if not _is_playing:
+		# Still gently spin/bob visible items ahead in Menu preview
+		for slot in _item_pool:
+			if int(slot["state"]) != SlotState.ACTIVE:
+				continue
+			var visual_pivot: Node3D = slot["visual_pivot"]
+			var phase: float = float(slot["phase"])
+			visual_pivot.position.y = sin(_elapsed_time * 3.2 + phase) * 0.08
+			visual_pivot.rotation.y += float(slot["spin_speed"]) * delta
+		return
+
 	var scroll_speed: float = _world_builder.get_scroll_speed() if _world_builder != null else 18.0
 	var dz: float = scroll_speed * delta
 
@@ -123,6 +186,9 @@ func _process(delta: float) -> void:
 	_last_group_front_z += dz
 
 	var runner_pos: Vector3 = _runner.position if _runner != null else Vector3.ZERO
+	var radius_mult: float = _runner.get_capture_radius_mult() if _runner != null else 1.0
+	var cap_x: float = CAPTURE_HALF_X * radius_mult
+	var cap_z: float = CAPTURE_HALF_Z * radius_mult
 
 	for slot in _item_pool:
 		var state: int = slot["state"]
@@ -142,18 +208,18 @@ func _process(delta: float) -> void:
 		var visual_pivot: Node3D = slot["visual_pivot"]
 		var halo: MeshInstance3D = slot["halo"]
 		var phase: float = slot["phase"]
-		var bob_y: float = sin(_elapsed_time * 3.2 + phase) * 0.065
+		var bob_y: float = sin(_elapsed_time * 3.2 + phase) * 0.085
 		visual_pivot.position.y = bob_y
 		visual_pivot.rotation.y += float(slot["spin_speed"]) * delta
-		var halo_pulse: float = 0.94 + 0.08 * sin(_elapsed_time * 4.6 + phase)
+		var halo_pulse: float = (0.94 + 0.08 * sin(_elapsed_time * 4.6 + phase)) * ITEM_VISUAL_SCALE
 		halo.scale = Vector3(halo_pulse, 1.0, halo_pulse)
 
-		# Tunnel-proof swept capture check around the runner (handles 18-32 m/s, jumps, rolls, ramps, roofs)
+		# Tunnel-proof swept capture check around the runner (respecting Kito #10's +35% magnet passive)
 		if _runner != null:
 			var dx: float = absf(root.position.x - runner_pos.x)
-			if dx <= CAPTURE_HALF_X:
-				var z_min: float = minf(prev_z, cur_z) - CAPTURE_HALF_Z
-				var z_max: float = maxf(prev_z, cur_z) + CAPTURE_HALF_Z
+			if dx <= cap_x:
+				var z_min: float = minf(prev_z, cur_z) - cap_z
+				var z_max: float = maxf(prev_z, cur_z) + cap_z
 				if runner_pos.z >= z_min and runner_pos.z <= z_max:
 					var item_y: float = float(slot["base_y"]) + bob_y
 					if item_y >= runner_pos.y + CAPTURE_Y_MIN_OFF and item_y <= runner_pos.y + CAPTURE_Y_MAX_OFF:
@@ -173,11 +239,18 @@ func get_total_collected() -> int:
 
 
 func _get_item_points(item_type: int) -> int:
+	var base_pts: int = 10 if (item_type == ItemType.SOCCER_BARCA or item_type == ItemType.VOLLEYBALL) else 5
+	if _runner == null:
+		return base_pts
+	var mult: float = 1.0
 	match item_type:
-		ItemType.SOCCER_BARCA, ItemType.VOLLEYBALL:
-			return 10
-		_:
-			return 5
+		ItemType.PIZZA, ItemType.BURGER:
+			mult = _runner.get_food_points_mult()
+		ItemType.SOCCER_BARCA:
+			mult = _runner.get_barca_ball_mult()
+		ItemType.VOLLEYBALL:
+			mult = _runner.get_voley_ball_mult()
+	return int(roundf(float(base_pts) * mult))
 
 
 func _get_item_accent_color(item_type: int) -> Color:
@@ -767,7 +840,7 @@ func _init_item_pool() -> void:
 		var halo := MeshInstance3D.new()
 		halo.name = "GlowHalo"
 		halo.mesh = _halo_mesh
-		halo.position = Vector3(0.0, -0.25, 0.0)
+		halo.position = Vector3(0.0, -0.50, 0.0)
 		halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(halo)
 
@@ -1013,8 +1086,8 @@ func _spawn_ramp_arc(lane_idx: int, train_front_z: float, count: int, item_type:
 		var t: float = float(i) / denom
 		var z_pos: float = lerpf(ramp_start_z, ramp_end_z, t)
 		var ramp_progress: float = clampf((train_front_z + RAMP_LENGTH - z_pos) / RAMP_LENGTH, 0.0, 1.0)
-		var arc_boost: float = sin(t * PI) * 0.42
-		var y_pos: float = ramp_progress * TRAIN_HEIGHT + 0.96 + arc_boost
+		var arc_boost: float = sin(t * PI) * 0.45
+		var y_pos: float = ramp_progress * TRAIN_HEIGHT + 1.22 + arc_boost
 		_activate_slot(item_type, Vector3(lx, y_pos, z_pos))
 
 
@@ -1049,8 +1122,9 @@ func _activate_slot(item_type: int, pos: Vector3) -> void:
 	root.visible = true
 	visual_pivot.position = Vector3.ZERO
 	visual_pivot.rotation = Vector3(0.0, float(slot["phase"]), 0.0)
-	visual_pivot.scale = Vector3.ONE
-	halo.scale = Vector3.ONE
+	# Double visual scale (~0.44 m -> ~0.88 m) for crisp mobile high-speed legibility
+	visual_pivot.scale = Vector3.ONE * ITEM_VISUAL_SCALE
+	halo.scale = Vector3(ITEM_VISUAL_SCALE, 1.0, ITEM_VISUAL_SCALE)
 	halo.visible = true
 
 
@@ -1102,19 +1176,23 @@ func _trigger_collect(slot: Dictionary) -> void:
 	# 1. Pooled GPUParticles3D sparkle burst + 0.22 s expanding shockwave light ring
 	_play_burst_vfx(start_pos, item_type)
 
-	# 2. Floating "+5" / "+10" HUD popup near projected runner/item position
-	_spawn_floating_score(start_pos + Vector3(0.0, 0.32, 0.0), points, item_type)
+	# 2. Floating "+5" / "+10" / "+15" HUD popup near projected runner/item position
+	_spawn_floating_score(start_pos + Vector3(0.0, 0.48, 0.0), points, item_type)
 
-	# 3. Every 8-10 items in streak, trigger a punchy Los Kaka's callout banner
+	# 3. Every 8-10 items in streak (faster for Kito #10), trigger a punchy Los Kaka's callout banner
 	if _streak_counter >= _next_callout_at:
 		_streak_counter = 0
 		_callout_interval_idx = (_callout_interval_idx + 1) % CALLOUT_INTERVALS.size()
-		_next_callout_at = CALLOUT_INTERVALS[_callout_interval_idx]
+		var reduction: int = _runner.get_streak_step_reduction() if _runner != null else 0
+		_next_callout_at = maxi(4, CALLOUT_INTERVALS[_callout_interval_idx] - reduction)
 		var phrase: String = CALLOUT_PHRASES[_callout_phrase_idx % CALLOUT_PHRASES.size()]
 		_callout_phrase_idx += 1
-		_show_streak_callout(phrase)
+		if _game_ui != null:
+			_game_ui.show_callout(phrase, _get_item_accent_color(item_type))
+		else:
+			_show_streak_callout(phrase)
 
-	# 4. Fluid 0.18 s chest-homing Tween with rapid Y spin & scale pop (1.0 -> 1.35 -> 0.0)
+	# 4. Fluid 0.18 s chest-homing Tween with rapid Y spin & scale pop (2.0 -> 2.65 -> 0.0)
 	var tw: Tween = create_tween()
 	slot["tween"] = tw
 	tw.set_parallel(true)
@@ -1125,7 +1203,7 @@ func _trigger_collect(slot: Dictionary) -> void:
 				return
 			var chest_pos: Vector3 = _runner.get_chest_world_position() if _runner != null else start_pos
 			var eased: float = progress * progress
-			var arc_y: float = sin(progress * PI) * 0.22
+			var arc_y: float = sin(progress * PI) * 0.26
 			root.global_position = start_pos.lerp(chest_pos, eased) + Vector3(0.0, arc_y, 0.0)
 			visual_pivot.rotation.y = start_yaw + progress * TAU * 2.6,
 		0.0,
@@ -1133,10 +1211,10 @@ func _trigger_collect(slot: Dictionary) -> void:
 		CAPTURE_TWEEN_DURATION
 	)
 
-	# Scale pop: 1.0 -> 1.35 (0.06 s) -> 0.0 (0.12 s)
+	# Scale pop preserving 2x base scale: 2.0 -> 2.65 (0.06 s) -> 0.0 (0.12 s)
 	var scale_tw: Tween = create_tween()
 	slot["scale_tween"] = scale_tw
-	scale_tw.tween_property(visual_pivot, "scale", Vector3.ONE * 1.35, 0.06).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	scale_tw.tween_property(visual_pivot, "scale", Vector3.ONE * (ITEM_VISUAL_SCALE * 1.32), 0.06).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	scale_tw.tween_property(visual_pivot, "scale", Vector3.ZERO, CAPTURE_TWEEN_DURATION - 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 
 	tw.tween_property(halo, "scale", Vector3.ZERO, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)

@@ -1,9 +1,11 @@
-[gd_scene load_steps=9 format=3 uid="uid://c8surfersmain01"]
+[gd_scene load_steps=11 format=3 uid="uid://c8surfersmain01"]
 
 [ext_resource type="Script" path="res://scripts/WorldBuilder.gd" id="2_world"]
 [ext_resource type="Script" path="res://scripts/RunnerController.gd" id="3_runner"]
 [ext_resource type="Script" path="res://scripts/CaptureEvidence.gd" id="4_capture"]
 [ext_resource type="Script" path="res://scripts/CollectiblesManager.gd" id="5_collectibles"]
+[ext_resource type="Script" path="res://scripts/GameUI.gd" id="6_game_ui"]
+[ext_resource type="Script" path="res://scripts/PowerUpsManager.gd" id="7_powerups"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
 sky_top_color = Color(0.082353, 0.294118, 0.721569, 1)
@@ -96,6 +98,9 @@ world_builder_path = NodePath("../WorldBuilder")
 camera_path = NodePath("../MainCamera")
 status_label_path = NodePath("../HUD/TopBar/VBox/StatusLabel")
 reflection_probe_path = NodePath("../ReflectionProbe")
+collectibles_path = NodePath("../CollectiblesManager")
+power_ups_manager_path = NodePath("../PowerUpsManager")
+game_ui_path = NodePath("../HUD")
 
 [node name="CollectiblesManager" type="Node3D" parent="."]
 script = ExtResource("5_collectibles")
@@ -103,6 +108,14 @@ world_builder_path = NodePath("../WorldBuilder")
 runner_path = NodePath("../Runner")
 camera_path = NodePath("../MainCamera")
 hud_layer_path = NodePath("../HUD")
+game_ui_path = NodePath("../HUD")
+
+[node name="PowerUpsManager" type="Node3D" parent="."]
+script = ExtResource("7_powerups")
+world_builder_path = NodePath("../WorldBuilder")
+runner_path = NodePath("../Runner")
+collectibles_path = NodePath("../CollectiblesManager")
+game_ui_path = NodePath("../HUD")
 
 [node name="MainCamera" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.999391, 0.0348995, 0, -0.0348995, 0.999391, 0, 2.35, 4.95)
@@ -112,8 +125,10 @@ near = 0.1
 far = 420.0
 
 [node name="HUD" type="CanvasLayer" parent="."]
+script = ExtResource("6_game_ui")
 
 [node name="TopBar" type="PanelContainer" parent="HUD"]
+visible = false
 offset_left = 36.0
 offset_top = 56.0
 offset_right = 780.0

@@ -6,6 +6,11 @@ class_name WorldBuilder
 ## open lower asphalt avenue with animated traffic, architectural brick/glass skyline,
 ## and emissive urban billboards.
 
+enum BarrierType {
+	LOW = 0,
+	HIGH = 1,
+}
+
 const LANE_WIDTH: float = 3.0
 const SEGMENT_LENGTH: float = 40.0
 const SEGMENT_COUNT: int = 9
@@ -16,11 +21,36 @@ const TRAIN_HEIGHT: float = 3.25
 const TRAIN_CAR_LENGTH: float = 15.0
 const RAMP_LENGTH: float = 7.0
 
+const LOW_BARRIER_HEIGHT: float = 1.05
+const HIGH_BARRIER_CLEARANCE: float = 1.22
+const BARRIER_POOL_SIZE: int = 10
+const BARRIER_GAPS_M: Array[float] = [34.0, 42.0, 38.0, 46.0, 36.0, 44.0]
+
+const GANTRY_SIGNS: PackedStringArray = [
+	"ESTACIÓN LOS KAKA'S",
+	"VÍA KITO #10 · BARÇA",
+	"CORREDOR CARLOS #7 · MIGUEL #9",
+	"PARADERO JOAQUIN #8 · CARTES #11",
+]
+
+const URBAN_BILLBOARDS: Array[Dictionary] = [
+	{"title": "PIZZERÍA LOS KAKA'S · 2x1", "sub": "HORNO DE PIEDRA · ESTACIÓN SUR", "mat": "sign_face_blaugrana_garnet", "accent": "blaugrana_gold", "size": 72},
+	{"title": "VISCA EL BARÇA · CLUB KAKA'S", "sub": "PASIÓN BLAUGRANA · SECTOR 10", "mat": "sign_face_blaugrana_blue", "accent": "blaugrana_garnet", "size": 66},
+	{"title": "COPA VOLEY LOS KAKA'S", "sub": "TORNEO METROPOLITANO · CANCHA 8", "mat": "sign_face_blaugrana_blue", "accent": "blaugrana_gold", "size": 72},
+	{"title": "BURGER KAKA'S · ¡ME DA UNA PORFA!", "sub": "DOBLE CHEDDAR · VÍA EXPRESA", "mat": "sign_face_dark_slate", "accent": "blaugrana_gold", "size": 54},
+	{"title": "LA GORDA EXPRESS", "sub": "RUTA DIRECTA · LOS KAKA'S", "mat": "sign_face_blaugrana_garnet", "accent": "blaugrana_gold", "size": 84},
+	{"title": "¿WASHED? ¡NUNCA!", "sub": "LOS KAKA'S EDITION · FULL RITMO", "mat": "sign_face_dark_slate", "accent": "blaugrana_garnet", "size": 86},
+]
+
 @export var scroll_speed: float = 18.0
 @export var reflection_probe_path: NodePath = NodePath("../ReflectionProbe")
 
 var _segments: Array[Node3D] = []
+var _segment_gantry_labels: Dictionary = {}
+var _gantry_cycle_idx: int = 0
 var _trains: Array[Dictionary] = []
+var _initial_train_layouts: Array[Dictionary] = []
+var _barriers: Array[Dictionary] = []
 var _traffic_cars: Array[Dictionary] = []
 var _materials: Dictionary = {}
 var _meshes: Dictionary = {}
@@ -30,8 +60,13 @@ var _train_car_mesh_cache: Dictionary = {}
 
 var _world_container: Node3D
 var _train_container: Node3D
+var _barrier_container: Node3D
 var _traffic_container: Node3D
 var _distance_traveled: float = 0.0
+var _scrolling_active: bool = false
+var _is_paused: bool = false
+var _next_barrier_z: float = -38.0
+var _barrier_spawn_idx: int = 0
 
 
 func _ready() -> void:
@@ -43,6 +78,10 @@ func _ready() -> void:
 	_train_container.name = "Trains"
 	add_child(_train_container)
 
+	_barrier_container = Node3D.new()
+	_barrier_container.name = "RailwayBarriers"
+	add_child(_barrier_container)
+
 	_traffic_container = Node3D.new()
 	_traffic_container.name = "LowerTraffic"
 	add_child(_traffic_container)
@@ -51,11 +90,59 @@ func _ready() -> void:
 	_init_shared_meshes()
 	_build_initial_segments()
 	_build_showcase_trains()
+	_init_barrier_pool()
 	_build_lower_traffic()
 	_configure_reflection_probe()
 
 
+func set_scrolling_active(active: bool) -> void:
+	_scrolling_active = active
+
+
+func set_paused(paused: bool) -> void:
+	_is_paused = paused
+
+
+func reset_world_for_new_run() -> void:
+	_distance_traveled = 0.0
+	_is_paused = false
+	_scrolling_active = true
+
+	# Reset trains to deterministic fair opening layout (center lane open at start)
+	for i in range(mini(_trains.size(), _initial_train_layouts.size())):
+		var entry: Dictionary = _trains[i]
+		var cfg: Dictionary = _initial_train_layouts[i]
+		var node: Node3D = entry["node"]
+		node.position = Vector3(float(cfg["lane"]) * LANE_WIDTH, 0.0, float(cfg["z"]))
+
+	# Clear and respawn fresh well-spaced barriers starting safely ahead
+	_barrier_spawn_idx = 0
+	_next_barrier_z = -38.0
+	for b in _barriers:
+		b["active"] = false
+		b["broken"] = false
+		(b["node"] as Node3D).visible = false
+	_populate_barriers_to_horizon()
+
+
 func _process(delta: float) -> void:
+	if _is_paused:
+		return
+
+	# Keep lower avenue background traffic gently alive even on the 3D Start Menu!
+	var effective_scroll: float = scroll_speed if _scrolling_active else 0.0
+	for car_entry in _traffic_cars:
+		var car_node: Node3D = car_entry["node"]
+		var dir_speed: float = car_entry["speed"]
+		car_node.position.z += (effective_scroll + dir_speed) * delta
+		if car_node.position.z > 55.0:
+			car_node.position.z -= 280.0
+		elif car_node.position.z < -225.0:
+			car_node.position.z += 280.0
+
+	if not _scrolling_active:
+		return
+
 	var dz: float = scroll_speed * delta
 	_distance_traveled += dz
 
@@ -66,6 +153,10 @@ func _process(delta: float) -> void:
 		seg.position.z += dz
 		if seg.position.z > recycle_z:
 			seg.position.z -= total_span
+			if _segment_gantry_labels.has(seg):
+				var g_lbl: Label3D = _segment_gantry_labels[seg]
+				g_lbl.text = GANTRY_SIGNS[_gantry_cycle_idx % GANTRY_SIGNS.size()]
+				_gantry_cycle_idx += 1
 
 	# Advance trains (stationary relative to deck move at scroll_speed; oncoming move faster)
 	for entry in _trains:
@@ -75,15 +166,18 @@ func _process(delta: float) -> void:
 		if node.position.z > 42.0:
 			node.position.z -= 260.0
 
-	# Animate lower avenue traffic in both directions
-	for car_entry in _traffic_cars:
-		var car_node: Node3D = car_entry["node"]
-		var dir_speed: float = car_entry["speed"]
-		car_node.position.z += (scroll_speed + dir_speed) * delta
-		if car_node.position.z > 55.0:
-			car_node.position.z -= 280.0
-		elif car_node.position.z < -225.0:
-			car_node.position.z += 280.0
+	# Advance railway barriers & keep horizon populated safely
+	_next_barrier_z += dz
+	for b in _barriers:
+		if not bool(b["active"]):
+			continue
+		var b_node: Node3D = b["node"]
+		b_node.position.z += dz
+		if b_node.position.z > 12.0:
+			b["active"] = false
+			b["broken"] = false
+			b_node.visible = false
+	_populate_barriers_to_horizon()
 
 
 func get_distance_traveled() -> float:
@@ -100,6 +194,105 @@ func set_scroll_speed(new_speed: float) -> void:
 
 func get_train_entries() -> Array[Dictionary]:
 	return _trains
+
+
+func get_barrier_entries() -> Array[Dictionary]:
+	return _barriers
+
+
+func is_lane_clear_of_barriers(lane_idx: int, target_z: float, half_span: float = 5.0) -> bool:
+	for b in _barriers:
+		if not bool(b["active"]) or bool(b["broken"]):
+			continue
+		if int(b["lane"]) != lane_idx:
+			continue
+		var bz: float = (b["node"] as Node3D).position.z
+		if absf(bz - target_z) <= half_span:
+			return false
+	return true
+
+
+func break_barrier(entry: Dictionary) -> void:
+	if entry.is_empty():
+		return
+	entry["broken"] = true
+	var b_node: Node3D = entry.get("node", null)
+	if b_node != null:
+		b_node.visible = false
+
+
+## Checks real obstacle collisions against low barriers, high overhead barriers, and solid train fronts/bodies
+## (respecting boarding ramps and walkable train roofs). Returns empty Dictionary if clear.
+func check_obstacle_collision(
+	runner_x: float,
+	runner_y: float,
+	runner_z: float,
+	is_rolling: bool
+) -> Dictionary:
+	# 1. Check railway barriers (low = jump over, high = roll under)
+	for b in _barriers:
+		if not bool(b["active"]) or bool(b["broken"]):
+			continue
+		var b_node: Node3D = b["node"]
+		if absf(runner_x - b_node.position.x) > 1.12:
+			continue
+		if absf(runner_z - b_node.position.z) > 0.68:
+			continue
+		var b_type: int = int(b["type"])
+		if b_type == BarrierType.LOW:
+			# Low barrier (~1.05 m): safely cleared by jumping (feet >= 0.80 m)
+			if runner_y < 0.80:
+				return {
+					"kind": "barrier",
+					"barrier": b,
+					"world_pos": b_node.global_position + Vector3(0.0, 0.65, 0.0),
+				}
+		else:
+			# High overhead barrier (~1.22 m bottom clearance): safely passed by rolling (or leaping way over roof)
+			if not is_rolling and runner_y < 2.25:
+				return {
+					"kind": "barrier",
+					"barrier": b,
+					"world_pos": b_node.global_position + Vector3(0.0, 1.55, 0.0),
+				}
+
+	# 2. Check solid train fronts/bodies (respecting inclined boarding ramps & walkable rooftops)
+	for entry in _trains:
+		var node: Node3D = entry["node"]
+		var half_w: float = TRAIN_WIDTH * 0.5 + 0.14
+		if absf(runner_x - node.position.x) > half_w:
+			continue
+
+		var body_len: float = float(entry["body_length"])
+		var has_ramp: bool = bool(entry["has_ramp"])
+		var front_z: float = node.position.z + body_len * 0.5
+		var back_z: float = node.position.z - body_len * 0.5
+
+		# Safely riding the rooftop
+		if runner_y >= TRAIN_HEIGHT - 0.82:
+			continue
+
+		if has_ramp:
+			# On or climbing the inclined boarding ramp -> never collide!
+			if runner_z >= front_z - 0.55 and runner_z <= front_z + RAMP_LENGTH + 0.5:
+				continue
+			# Side-slamming into the solid train body behind the ramp while at ground level
+			if runner_z < front_z - 0.55 and runner_z >= back_z + 0.30 and runner_y < TRAIN_HEIGHT - 0.95:
+				return {
+					"kind": "train",
+					"train": entry,
+					"world_pos": Vector3(node.position.x, 1.35, runner_z - 0.4),
+				}
+		else:
+			# Solid front cab (no ramp) or side body impact while below rooftop
+			if runner_z <= front_z + 0.52 and runner_z >= back_z + 0.25:
+				return {
+					"kind": "train",
+					"train": entry,
+					"world_pos": Vector3(node.position.x, 1.35, front_z),
+				}
+
+	return {}
 
 
 ## Returns the walkable surface height (0.0 for viaduct deck, 0..3.25 for ramps, 3.25 for train roofs)
@@ -340,6 +533,7 @@ func _init_materials() -> void:
 	)
 	_materials["road_stripe"] = _make_solid_mat(Color(0.88, 0.88, 0.85), 0.0, 0.78)
 	_materials["hazard_yellow"] = _make_solid_mat(Color(0.86, 0.68, 0.14), 0.08, 0.56)
+	_materials["hazard_stripe"] = CityAssetsBuilder.create_hazard_stripe_material()
 	_materials["wheel_rubber"] = _make_solid_mat(Color(0.12, 0.12, 0.13), 0.08, 0.82)
 	_materials["insulator_ceramic"] = _make_solid_mat(Color(0.42, 0.32, 0.26), 0.06, 0.32)
 
@@ -500,7 +694,7 @@ func _build_segment(idx: int) -> Node3D:
 
 	# 5. Overhead galvanized steel truss gantry spaced every 120 m (SEGMENT_COUNT=9, idx 1/4/7)
 	if idx % 3 == 1:
-		var gantry := _build_railway_gantry(idx)
+		var gantry := _build_railway_gantry(idx, seg)
 		gantry.position = Vector3(0.0, 0.0, -6.0)
 		seg.add_child(gantry)
 
@@ -605,7 +799,7 @@ func _build_shared_gantry_frame_mesh() -> ArrayMesh:
 	return batch.commit_to_array_mesh()
 
 
-func _build_railway_gantry(idx: int) -> Node3D:
+func _build_railway_gantry(idx: int, owner_seg: Node3D) -> Node3D:
 	var g := Node3D.new()
 	g.name = "RailwayGantry_%d" % idx
 	var chord_y_bot: float = 6.20
@@ -614,22 +808,22 @@ func _build_railway_gantry(idx: int) -> Node3D:
 	# Reuse single cached Warren-truss steel frame ArrayMesh across all gantries
 	_add_mesh(g, _meshes["gantry_frame"], null, Vector3.ZERO)
 
-	# Clean, restrained railway signage physically suspended from the lower truss chord
-	var sign_texts: Array[String] = [
-		"VÍA 1-3 · CORREDOR NORTE",
-		"LÍNEA K · EXPRESS URBANO",
-		"ESTACIÓN CENTRAL · 400 m",
-	]
-	var sign_idx: int = (idx / 3) % sign_texts.size()
+	# Realistic printed enamel Los Kaka's railway station signage (rotates across all 4 phrases)
+	var sign_text: String = GANTRY_SIGNS[_gantry_cycle_idx % GANTRY_SIGNS.size()]
+	_gantry_cycle_idx += 1
 	var railway_sign := _create_railway_sign(
-		sign_texts[sign_idx],
-		Vector2(6.4, 1.05),
+		sign_text,
+		Vector2(7.6, 1.12),
 		_materials["sign_face_railway"],
-		Color(0.94, 0.96, 0.98),
-		52
+		Color(0.95, 0.97, 0.99),
+		46
 	)
 	railway_sign.position = Vector3(0.0, chord_y_bot - 0.42, truss_z_half + 0.26)
 	g.add_child(railway_sign)
+
+	var lbl: Label3D = railway_sign.get_node_or_null("SignLabel") as Label3D
+	if lbl != null and owner_seg != null:
+		_segment_gantry_labels[owner_seg] = lbl
 
 	return g
 
@@ -696,39 +890,39 @@ func _attach_building_billboard(
 	var inner_face_x: float = -side * (b_width * 0.5)
 	var front_z: float = b_depth * 0.5
 
-	# Large urban brand boards mounted physically onto facade walls (+Z camera-facing corner or inner wall)
+	# Rotate all 6 thematic Los Kaka's urban billboards cleanly across facades & rooftops
 	if slot == 0 and side < 0.0 and (idx == 1 or idx == 4 or idx == 7):
-		# "VISCA EL BARÇA" on left building front facade (+Z wall, facing approaching camera)
-		var barca := _create_urban_billboard(
-			"VISCA EL BARÇA",
-			"BARCELONA · ESTADIO SUR",
-			Vector2(10.6, 3.0),
-			_materials["sign_face_blaugrana_garnet"],
-			_materials["blaugrana_gold"],
-			Color(0.99, 0.90, 0.42),
-			86,
+		var bb: Dictionary = URBAN_BILLBOARDS[(idx / 3) % URBAN_BILLBOARDS.size()]
+		var board := _create_urban_billboard(
+			String(bb["title"]),
+			String(bb["sub"]),
+			Vector2(11.0, 3.0),
+			_materials[String(bb["mat"])],
+			_materials[String(bb["accent"])],
+			Color(0.99, 0.92, 0.50),
+			int(bb["size"]),
 			false
 		)
-		barca.position = Vector3(-side * (b_width * 0.5 - 5.9), minf(20.5, b_height - 3.5), front_z + 0.72)
-		building.add_child(barca)
+		board.position = Vector3(-side * (b_width * 0.5 - 5.9), minf(20.5, b_height - 3.5), front_z + 0.72)
+		building.add_child(board)
 
 	elif slot == 1 and side > 0.0 and (idx == 1 or idx == 4 or idx == 7):
-		# "LOS KAKA'S" on right building front facade (+Z wall)
-		var kakas := _create_urban_billboard(
-			"LOS KAKA'S",
-			"CIRCUITO METROPOLITANO",
-			Vector2(9.8, 2.9),
-			_materials["sign_face_blaugrana_blue"],
-			_materials["blaugrana_garnet"],
+		var bb: Dictionary = URBAN_BILLBOARDS[((idx / 3) + 3) % URBAN_BILLBOARDS.size()]
+		var board := _create_urban_billboard(
+			String(bb["title"]),
+			String(bb["sub"]),
+			Vector2(10.8, 2.9),
+			_materials[String(bb["mat"])],
+			_materials[String(bb["accent"])],
 			Color(0.97, 0.96, 0.90),
-			96,
+			int(bb["size"]),
 			false
 		)
-		kakas.position = Vector3(side * (-b_width * 0.5 + 5.5), minf(19.5, b_height - 3.5), front_z + 0.72)
-		building.add_child(kakas)
+		board.position = Vector3(side * (-b_width * 0.5 + 5.6), minf(19.5, b_height - 3.5), front_z + 0.72)
+		building.add_child(board)
 
 	elif slot == 0 and side > 0.0 and (idx == 2 or idx == 5 or idx == 8):
-		# "SURFERS KAKA'S EDITION" on a sturdy rooftop steel A-frame perched on an attached podium
+		var bb: Dictionary = URBAN_BILLBOARDS[((idx / 3) * 2 + 1) % URBAN_BILLBOARDS.size()]
 		var podium_h: float = 19.0
 		var podium_w: float = 12.2
 		var podium_d: float = 4.2
@@ -740,28 +934,28 @@ func _attach_building_billboard(
 			Vector3(podium_x, podium_h * 0.5, front_z - podium_d * 0.5 + 0.4)
 		)
 		var roof_board := _create_urban_billboard(
-			"SURFERS KAKA'S EDITION",
-			"VÍA RÁPIDA · SECTOR 0%d" % ((idx % 3) + 1),
-			Vector2(11.4, 2.8),
-			_materials["sign_face_dark_slate"],
-			_materials["blaugrana_gold"],
-			Color(0.96, 0.97, 0.99),
-			66,
+			String(bb["title"]),
+			String(bb["sub"]),
+			Vector2(11.6, 2.9),
+			_materials[String(bb["mat"])],
+			_materials[String(bb["accent"])],
+			Color(0.97, 0.97, 0.99),
+			int(bb["size"]),
 			true
 		)
 		roof_board.position = Vector3(podium_x, podium_h + 2.98, front_z - 0.5)
 		building.add_child(roof_board)
 
 	elif slot == 1 and side < 0.0 and (idx == 0 or idx == 3 or idx == 6):
-		# Side-wall mounted mural billboard flush against left inner facade facing across viaduct
+		var bb: Dictionary = URBAN_BILLBOARDS[((idx / 3) * 2 + 2) % URBAN_BILLBOARDS.size()]
 		var side_board := _create_urban_billboard(
-			"SURFERS KAKA'S",
-			"EDICIÓN URBANA",
-			Vector2(10.8, 2.7),
-			_materials["sign_face_blaugrana_blue"],
-			_materials["blaugrana_gold"],
-			Color(0.96, 0.96, 0.94),
-			80,
+			String(bb["title"]),
+			String(bb["sub"]),
+			Vector2(11.2, 2.8),
+			_materials[String(bb["mat"])],
+			_materials[String(bb["accent"])],
+			Color(0.97, 0.96, 0.92),
+			int(bb["size"]),
 			false
 		)
 		side_board.position = Vector3(inner_face_x - side * 0.72, minf(21.0, b_height - 4.0), 0.0)
@@ -792,6 +986,7 @@ func _create_railway_sign(
 	_add_mesh(board, _box(Vector3(frame_t, size.y + 0.12, 0.10)), _materials["gantry_steel"], Vector3(size.x * 0.5 + 0.03, 0.0, 0.06))
 
 	var label := Label3D.new()
+	label.name = "SignLabel"
 	label.text = text
 	label.font_size = font_size
 	label.outline_size = 6
@@ -799,7 +994,7 @@ func _create_railway_sign(
 	label.modulate = text_color
 	label.shaded = true
 	label.double_sided = false
-	label.pixel_size = 0.0085
+	label.pixel_size = 0.0082
 	label.position = Vector3(0.0, 0.0, 0.095)
 	board.add_child(label)
 
@@ -875,7 +1070,7 @@ func _create_urban_billboard(
 	title.modulate = text_color
 	title.shaded = true
 	title.double_sided = false
-	title.pixel_size = 0.009
+	title.pixel_size = 0.0085
 	title.position = Vector3(0.0, 0.26, 0.145)
 	board.add_child(title)
 
@@ -888,7 +1083,7 @@ func _create_urban_billboard(
 		sub.modulate = Color(0.88, 0.90, 0.94, 0.95)
 		sub.shaded = true
 		sub.double_sided = false
-		sub.pixel_size = 0.0085
+		sub.pixel_size = 0.0082
 		sub.position = Vector3(0.0, -0.56, 0.145)
 		board.add_child(sub)
 
@@ -900,21 +1095,21 @@ func _build_showcase_trains() -> void:
 	# - Left lane (-1): approaching metallic PBR train with glowing HDR headlights & reflective windshield
 	# - Right lane (+1): parked 2-car train with inclined boarding ramp right near spawn to test roof running
 	# - Center lane (0): clear sightline ahead, then 2-car ramp train further down the track
-	var layouts: Array[Dictionary] = [
-		{"lane": -1, "z": -22.0, "cars": 2, "ramp": false, "extra_speed": 6.5},
-		{"lane": 1, "z": -18.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": 0, "z": -64.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": -1, "z": -108.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": 1, "z": -132.0, "cars": 1, "ramp": false, "extra_speed": 8.0},
-		{"lane": 0, "z": -178.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": -1, "z": -212.0, "cars": 2, "ramp": false, "extra_speed": 5.5},
+	_initial_train_layouts = [
+		{"lane": -1, "z": -34.0, "cars": 2, "ramp": false, "extra_speed": 6.5},
+		{"lane": 1, "z": -24.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
+		{"lane": 0, "z": -72.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
+		{"lane": -1, "z": -116.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
+		{"lane": 1, "z": -144.0, "cars": 1, "ramp": false, "extra_speed": 8.0},
+		{"lane": 0, "z": -186.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
+		{"lane": -1, "z": -224.0, "cars": 2, "ramp": false, "extra_speed": 5.5},
 	]
 
-	for i in range(layouts.size()):
-		var cfg: Dictionary = layouts[i]
+	for i in range(_initial_train_layouts.size()):
+		var cfg: Dictionary = _initial_train_layouts[i]
 		var cars: int = cfg["cars"]
 		var has_ramp: bool = cfg["ramp"]
-		var train_node := _build_train_consist(cars, has_ramp)
+		var train_node := _build_train_consist(cars, has_ramp, i)
 		train_node.name = "Train_%d" % i
 		train_node.position = Vector3(float(cfg["lane"]) * LANE_WIDTH, 0.0, cfg["z"])
 		_train_container.add_child(train_node)
@@ -926,7 +1121,7 @@ func _build_showcase_trains() -> void:
 		})
 
 
-func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
+func _build_train_consist(car_count: int, with_ramp: bool, variant_idx: int = 0) -> Node3D:
 	var root := Node3D.new()
 	var gap: float = 0.6
 	var total_len: float = float(car_count) * TRAIN_CAR_LENGTH + float(car_count - 1) * gap
@@ -935,7 +1130,7 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 		var z_center: float = total_len * 0.5 - TRAIN_CAR_LENGTH * 0.5 - float(c) * (TRAIN_CAR_LENGTH + gap)
 		var is_front: bool = (c == 0)
 		var is_rear: bool = (c == car_count - 1)
-		var car := _build_train_car(is_front, is_rear, with_ramp and is_front)
+		var car := _build_train_car(is_front, is_rear, with_ramp and is_front, variant_idx + c)
 		car.position.z = z_center
 		root.add_child(car)
 
@@ -975,7 +1170,12 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 	return root
 
 
-func _build_train_car(is_front: bool, is_rear: bool, has_front_ramp: bool = false) -> Node3D:
+func _build_train_car(
+	is_front: bool,
+	is_rear: bool,
+	has_front_ramp: bool = false,
+	variant_idx: int = 0
+) -> Node3D:
 	var cache_key: String = "%s_%s_%s" % [is_front, is_rear, has_front_ramp]
 	if not _train_car_mesh_cache.has(cache_key):
 		_train_car_mesh_cache[cache_key] = CityAssetsBuilder.build_train_car_mesh(
@@ -994,7 +1194,149 @@ func _build_train_car(is_front: bool, is_rear: bool, has_front_ramp: bool = fals
 	mi.mesh = _train_car_mesh_cache[cache_key] as ArrayMesh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	car.add_child(mi)
+	CityAssetsBuilder.attach_train_livery_signage(
+		car,
+		is_front,
+		has_front_ramp,
+		TRAIN_CAR_LENGTH,
+		TRAIN_WIDTH,
+		variant_idx
+	)
 	return car
+
+
+# ==============================================================================
+# REALISTIC RAILWAY BARRIERS (LOW = JUMP OVER ~1.05 m, HIGH = ROLL UNDER ~1.22 m)
+# ==============================================================================
+
+func _init_barrier_pool() -> void:
+	for i in range(BARRIER_POOL_SIZE):
+		var b_type: int = BarrierType.LOW if (i % 2 == 0) else BarrierType.HIGH
+		var node: Node3D = _build_low_barrier_node() if (b_type == BarrierType.LOW) else _build_high_barrier_node()
+		node.name = "Barrier_%d_%s" % [i, "Low" if b_type == BarrierType.LOW else "High"]
+		node.visible = false
+		_barrier_container.add_child(node)
+		_barriers.append({
+			"node": node,
+			"type": b_type,
+			"lane": 0,
+			"active": false,
+			"broken": false,
+		})
+	_populate_barriers_to_horizon()
+
+
+func _build_low_barrier_node() -> Node3D:
+	# Realistic ~1.05 m railway track barricade with reflective yellow/black hazard board & steel A-legs
+	var root := Node3D.new()
+	var steel_dark: Material = _materials["gantry_steel_dark"]
+	var steel: Material = _materials["gantry_steel"]
+	var stripe: Material = _materials["hazard_stripe"]
+
+	# Twin steel A-frame legs anchored to the sleepers
+	for side in [-1.0, 1.0]:
+		var lx: float = side * 0.96
+		_add_mesh(root, _box(Vector3(0.11, 1.02, 0.11)), steel_dark, Vector3(lx, 0.51, 0.0))
+		_add_mesh(root, _box(Vector3(0.18, 0.08, 0.72)), steel_dark, Vector3(lx, 0.04, 0.0))
+		_add_strut(root, Vector3(lx, 0.92, 0.0), Vector3(lx, 0.08, 0.30), 0.07, steel)
+		_add_strut(root, Vector3(lx, 0.92, 0.0), Vector3(lx, 0.08, -0.30), 0.07, steel)
+
+	# Upper reflective yellow/black hazard plank (top sits right at ~1.05 m)
+	_add_mesh(root, _box(Vector3(2.26, 0.42, 0.14)), stripe, Vector3(0.0, 0.84, 0.0))
+	# Lower steel stabilizer crossbar
+	_add_mesh(root, _box(Vector3(2.14, 0.14, 0.09)), steel, Vector3(0.0, 0.36, 0.0))
+	# Twin amber railway warning beacons on top corners
+	for side in [-1.0, 1.0]:
+		_add_mesh(root, _box(Vector3(0.14, 0.12, 0.14)), _materials["dest_led_amber"], Vector3(side * 0.96, 1.09, 0.0))
+	return root
+
+
+func _build_high_barrier_node() -> Node3D:
+	# Realistic overhead low railway clearance gantry (~1.22 m clear space below -> pass by Rolling!)
+	var root := Node3D.new()
+	var steel_dark: Material = _materials["gantry_steel_dark"]
+	var steel: Material = _materials["gantry_steel"]
+	var stripe: Material = _materials["hazard_stripe"]
+
+	# Side steel support columns outside rail gauge
+	for side in [-1.0, 1.0]:
+		var lx: float = side * 1.18
+		_add_mesh(root, _box(Vector3(0.14, 2.48, 0.16)), steel_dark, Vector3(lx, 1.24, 0.0))
+		_add_mesh(root, _box(Vector3(0.26, 0.10, 0.62)), steel_dark, Vector3(lx, 0.05, 0.0))
+		_add_strut(root, Vector3(lx, 1.80, 0.0), Vector3(lx, 0.12, -0.28), 0.07, steel)
+
+	# Overhead reflective hazard beam spanning y = 1.24 .. 2.36 m (1.22 m open clearance underneath!)
+	_add_mesh(root, _box(Vector3(2.44, 0.56, 0.20)), stripe, Vector3(0.0, 1.54, 0.0))
+	_add_mesh(root, _box(Vector3(2.48, 0.46, 0.16)), steel_dark, Vector3(0.0, 2.12, 0.0))
+	_add_mesh(root, _box(Vector3(2.40, 0.10, 0.22)), _materials["blaugrana_gold"], Vector3(0.0, 1.85, 0.0))
+
+	# Clean instructional stencil sign on front beam ("RODAR")
+	var sign_lbl := Label3D.new()
+	sign_lbl.text = "BAJA · RODAR"
+	sign_lbl.font_size = 38
+	sign_lbl.outline_size = 8
+	sign_lbl.outline_modulate = Color(0.04, 0.05, 0.08, 0.95)
+	sign_lbl.modulate = Color(1.0, 0.90, 0.28, 1.0)
+	sign_lbl.shaded = false
+	sign_lbl.double_sided = false
+	sign_lbl.pixel_size = 0.0046
+	sign_lbl.position = Vector3(0.0, 2.12, 0.11)
+	root.add_child(sign_lbl)
+	return root
+
+
+func _populate_barriers_to_horizon() -> void:
+	var safety: int = 0
+	while _next_barrier_z > -228.0 and safety < 6:
+		_spawn_one_barrier(_next_barrier_z)
+		var gap: float = BARRIER_GAPS_M[_barrier_spawn_idx % BARRIER_GAPS_M.size()]
+		_next_barrier_z -= gap
+		safety += 1
+
+
+func _spawn_one_barrier(target_z: float) -> void:
+	var desired_type: int = BarrierType.LOW if (_barrier_spawn_idx % 2 == 0) else BarrierType.HIGH
+	var free_slot: Dictionary = {}
+	for b in _barriers:
+		if not bool(b["active"]) and int(b["type"]) == desired_type:
+			free_slot = b
+			break
+	if free_slot.is_empty():
+		return
+
+	# Find all lanes clear of trains at target_z; only spawn if at least 2 lanes are clear
+	# (guaranteeing there is ALWAYS a clear lane or jump/roll action viable!)
+	var clear_lanes: Array[int] = []
+	for lane in [-1, 0, 1]:
+		if _is_lane_clear_of_trains(lane, target_z, 8.5):
+			clear_lanes.append(lane)
+	if clear_lanes.is_empty():
+		_barrier_spawn_idx += 1
+		return
+
+	var chosen_lane: int = clear_lanes[_barrier_spawn_idx % clear_lanes.size()]
+	_barrier_spawn_idx += 1
+
+	var b_node: Node3D = free_slot["node"]
+	free_slot["lane"] = chosen_lane
+	free_slot["active"] = true
+	free_slot["broken"] = false
+	b_node.position = Vector3(float(chosen_lane) * LANE_WIDTH, 0.0, target_z)
+	b_node.visible = true
+
+
+func _is_lane_clear_of_trains(lane_idx: int, target_z: float, margin: float) -> bool:
+	var lane_x: float = float(lane_idx) * LANE_WIDTH
+	for entry in _trains:
+		var node: Node3D = entry["node"]
+		if absf(node.position.x - lane_x) > 1.4:
+			continue
+		var half_len: float = float(entry["body_length"]) * 0.5
+		var t_front: float = node.position.z + half_len + (RAMP_LENGTH + margin if bool(entry["has_ramp"]) else margin)
+		var t_back: float = node.position.z - half_len - margin
+		if target_z <= t_front and target_z >= t_back:
+			return false
+	return true
 
 
 func _build_lower_traffic() -> void:
