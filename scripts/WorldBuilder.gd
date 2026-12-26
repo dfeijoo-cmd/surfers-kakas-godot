@@ -24,7 +24,9 @@ var _trains: Array[Dictionary] = []
 var _traffic_cars: Array[Dictionary] = []
 var _materials: Dictionary = {}
 var _meshes: Dictionary = {}
-var _probe_refresh_frames: int = 3
+var _box_cache: Dictionary = {}
+var _building_mesh_cache: Dictionary = {}
+var _train_car_mesh_cache: Dictionary = {}
 
 var _world_container: Node3D
 var _train_container: Node3D
@@ -50,7 +52,7 @@ func _ready() -> void:
 	_build_initial_segments()
 	_build_showcase_trains()
 	_build_lower_traffic()
-	_trigger_reflection_probe_bake()
+	_configure_reflection_probe()
 
 
 func _process(delta: float) -> void:
@@ -83,14 +85,6 @@ func _process(delta: float) -> void:
 		elif car_node.position.z < -225.0:
 			car_node.position.z += 280.0
 
-	# Settle ReflectionProbe cleanly after initial geometry is rendered
-	if _probe_refresh_frames > 0:
-		_probe_refresh_frames -= 1
-		if _probe_refresh_frames == 0:
-			var probe: ReflectionProbe = get_node_or_null(reflection_probe_path) as ReflectionProbe
-			if probe != null:
-				probe.update_mode = ReflectionProbe.UPDATE_ONCE
-
 
 func get_distance_traveled() -> float:
 	return _distance_traveled
@@ -102,6 +96,10 @@ func get_scroll_speed() -> float:
 
 func set_scroll_speed(new_speed: float) -> void:
 	scroll_speed = new_speed
+
+
+func get_train_entries() -> Array[Dictionary]:
+	return _trains
 
 
 ## Returns the walkable surface height (0.0 for viaduct deck, 0..3.25 for ramps, 3.25 for train roofs)
@@ -135,17 +133,16 @@ func get_support_height(runner_x: float, runner_z: float, current_y: float) -> f
 	return support_y
 
 
-func _trigger_reflection_probe_bake() -> void:
+func _configure_reflection_probe() -> void:
 	var probe: ReflectionProbe = get_node_or_null(reflection_probe_path) as ReflectionProbe
 	if probe != null:
 		probe.interior = false
 		probe.box_projection = true
 		probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
-		probe.intensity = 1.55
-		probe.max_distance = 200.0
-		probe.size = Vector3(110.0, 64.0, 240.0)
-		probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
-		_probe_refresh_frames = 3
+		probe.intensity = 1.15
+		probe.max_distance = 120.0
+		probe.size = Vector3(72.0, 44.0, 150.0)
+		probe.update_mode = ReflectionProbe.UPDATE_ONCE
 
 
 func _load_tex(path: String) -> Texture2D:
@@ -253,7 +250,7 @@ func _init_materials() -> void:
 	_materials["brick_dark"] = _materials["facade_slate_brick"]
 	_materials["brick_sand"] = _materials["facade_terracotta"]
 
-	# Semi-wet reflective asphalt/trackbed shader (dry ~0.82 roughness, wet puddles ~0.08 + clearcoat 0.90)
+	# Mostly-dry textured asphalt/trackbed shader (dry ~0.86 roughness, ~21-23% damp patches ~0.26 + clearcoat <=0.40)
 	var asphalt_diff: Texture2D = _load_tex("res://assets/textures/asphalt/diff.jpg")
 	var asphalt_nor: Texture2D = _load_tex("res://assets/textures/asphalt/nor.jpg")
 	var asphalt_rough: Texture2D = _load_tex("res://assets/textures/asphalt/rough.jpg")
@@ -264,7 +261,7 @@ func _init_materials() -> void:
 		Color(0.56, 0.58, 0.60, 1.0),
 		0.18,
 		1.25,
-		0.46,
+		0.23,
 		0.13,
 		1.3
 	)
@@ -275,7 +272,7 @@ func _init_materials() -> void:
 		Color(0.48, 0.50, 0.53, 1.0),
 		0.14,
 		1.25,
-		0.42,
+		0.21,
 		0.09,
 		4.7
 	)
@@ -402,34 +399,57 @@ func _make_emissive_mat(color: Color, energy: float) -> StandardMaterial3D:
 
 
 func _init_shared_meshes() -> void:
+	CityAssetsBuilder._ensure_primitives()
 	_meshes["deck"] = _box(Vector3(DECK_WIDTH, 0.5, SEGMENT_LENGTH))
 	_meshes["viaduct_walkway"] = _box(Vector3(1.04, 0.16, SEGMENT_LENGTH))
 	_meshes["girder"] = _box(Vector3(8.2, 1.35, SEGMENT_LENGTH))
 	_meshes["parapet"] = _box(Vector3(0.42, 0.72, SEGMENT_LENGTH))
+	_meshes["parapet_stripe"] = _box(Vector3(0.06, 0.14, SEGMENT_LENGTH))
 	_meshes["handrail"] = _box(Vector3(0.08, 0.08, SEGMENT_LENGTH))
-	_meshes["rail"] = _box(Vector3(0.11, 0.14, SEGMENT_LENGTH))
-	_meshes["sleeper"] = _box(Vector3(2.05, 0.08, 0.24))
 	_meshes["pier_col"] = _box(Vector3(2.2, 8.2, 1.8))
 	_meshes["pier_cap"] = _box(Vector3(9.4, 0.9, 2.2))
 	_meshes["avenue"] = _box(Vector3(62.0, 0.4, SEGMENT_LENGTH))
 	_meshes["sidewalk"] = _box(Vector3(5.0, 0.35, SEGMENT_LENGTH))
-	_meshes["road_dash"] = _box(Vector3(0.22, 0.04, 4.2))
-	_meshes["gantry_post_thin"] = _box(Vector3(0.18, 6.2, 0.18))
-	_meshes["gantry_chord"] = _box(Vector3(DECK_WIDTH + 0.5, 0.18, 0.18))
-	_meshes["gantry_plinth"] = _box(Vector3(0.84, 1.15, 1.05))
-	_meshes["gantry_baseplate"] = _box(Vector3(0.62, 0.08, 0.86))
+
+	# Pre-batch repeated per-segment static rails, sleepers & lower road markings into shared ArrayMeshes
+	# (slashes ~700 individual MeshInstance3D nodes down to 27 across all 9 segments!)
+	var rails_batch := CityAssetsBuilder.MeshBatcher.new()
+	var sleepers_batch := CityAssetsBuilder.MeshBatcher.new()
+	for lane in [-1, 0, 1]:
+		var lx: float = float(lane) * LANE_WIDTH
+		rails_batch.add_box(Vector3(lx - 0.72, 0.07, 0.0), Vector3(0.11, 0.14, SEGMENT_LENGTH), _materials["rail_steel"])
+		rails_batch.add_box(Vector3(lx + 0.72, 0.07, 0.0), Vector3(0.11, 0.14, SEGMENT_LENGTH), _materials["rail_steel"])
+		for s in range(-18, 20, 2):
+			sleepers_batch.add_box(Vector3(lx, 0.02, float(s)), Vector3(2.05, 0.08, 0.24), _materials["sleeper"])
+	_meshes["segment_rails"] = rails_batch.commit_to_array_mesh()
+	_meshes["segment_sleepers"] = sleepers_batch.commit_to_array_mesh()
+
+	var dashes_batch := CityAssetsBuilder.MeshBatcher.new()
+	for side in [-1.0, 1.0]:
+		for lane_x in [side * 10.5, side * 15.5]:
+			for dz_mark in [-14.0, -4.0, 6.0, 16.0]:
+				dashes_batch.add_box(Vector3(lane_x, AVENUE_Y + 0.02, dz_mark), Vector3(0.22, 0.04, 4.2), _materials["road_stripe"])
+	_meshes["segment_road_dashes"] = dashes_batch.commit_to_array_mesh()
+
+	# Pre-batch overhead galvanized steel truss gantry frame once and share across all gantries
+	_meshes["gantry_frame"] = _build_shared_gantry_frame_mesh()
 
 
 func _box(size: Vector3) -> BoxMesh:
+	var key: String = "%.3f_%.3f_%.3f" % [size.x, size.y, size.z]
+	if _box_cache.has(key):
+		return _box_cache[key] as BoxMesh
 	var mesh := BoxMesh.new()
 	mesh.size = size
+	_box_cache[key] = mesh
 	return mesh
 
 
 func _add_mesh(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = mat
+	if mat != null:
+		mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	mi.position = pos
 	if rot_deg != Vector3.ZERO:
@@ -451,7 +471,7 @@ func _build_segment(idx: int) -> Node3D:
 	var seg := Node3D.new()
 	seg.name = "Segment_%d" % idx
 
-	# 1. Elevated semi-wet viaduct trackbed deck, box girder, flanking walkways & safety parapets
+	# 1. Elevated viaduct trackbed deck, box girder, flanking walkways & safety parapets
 	_add_mesh(seg, _meshes["deck"], _materials["viaduct_wet_deck"], Vector3(0.0, -0.25, 0.0))
 	_add_mesh(seg, _meshes["girder"], _materials["concrete_pier"], Vector3(0.0, -1.15, 0.0))
 
@@ -461,34 +481,22 @@ func _build_segment(idx: int) -> Node3D:
 		_add_mesh(seg, _meshes["parapet"], _materials["concrete_parapet"], Vector3(px, 0.36, 0.0))
 		_add_mesh(seg, _meshes["handrail"], _materials["gantry_steel"], Vector3(px, 0.92, 0.0))
 		# Safety stripe along inner parapet curb
-		_add_mesh(
-			seg,
-			_box(Vector3(0.06, 0.14, SEGMENT_LENGTH)),
-			_materials["hazard_yellow"],
-			Vector3(px - side * 0.22, 0.22, 0.0)
-		)
+		_add_mesh(seg, _meshes["parapet_stripe"], _materials["hazard_yellow"], Vector3(px - side * 0.22, 0.22, 0.0))
 
 	# 2. Concrete T-piers down to lower avenue
 	for z_off in [-10.0, 10.0]:
 		_add_mesh(seg, _meshes["pier_cap"], _materials["concrete_pier"], Vector3(0.0, -1.9, z_off))
 		_add_mesh(seg, _meshes["pier_col"], _materials["concrete_pier"], Vector3(0.0, -5.4, z_off))
 
-	# 3. Three lanes of polished smooth steel rails + cross sleepers
-	for lane in [-1, 0, 1]:
-		var lx: float = float(lane) * LANE_WIDTH
-		_add_mesh(seg, _meshes["rail"], _materials["rail_steel"], Vector3(lx - 0.72, 0.07, 0.0))
-		_add_mesh(seg, _meshes["rail"], _materials["rail_steel"], Vector3(lx + 0.72, 0.07, 0.0))
-		for s in range(-18, 20, 2):
-			_add_mesh(seg, _meshes["sleeper"], _materials["sleeper"], Vector3(lx, 0.02, float(s)))
+	# 3. Shared batched steel rails & cross sleepers across all 3 lanes
+	_add_mesh(seg, _meshes["segment_rails"], null, Vector3.ZERO)
+	_add_mesh(seg, _meshes["segment_sleepers"], null, Vector3.ZERO)
 
-	# 4. Open lower semi-wet asphalt avenue + sidewalks + lane markings
+	# 4. Open lower asphalt avenue + sidewalks + shared batched lane markings
 	_add_mesh(seg, _meshes["avenue"], _materials["asphalt"], Vector3(0.0, AVENUE_Y - 0.2, 0.0))
 	for side in [-1.0, 1.0]:
 		_add_mesh(seg, _meshes["sidewalk"], _materials["concrete_deck"], Vector3(side * 24.5, AVENUE_Y + 0.12, 0.0))
-		# Road lane stripes on flanking roadways
-		for lane_x in [side * 10.5, side * 15.5]:
-			for dz_mark in [-14.0, -4.0, 6.0, 16.0]:
-				_add_mesh(seg, _meshes["road_dash"], _materials["road_stripe"], Vector3(lane_x, AVENUE_Y + 0.02, dz_mark))
+	_add_mesh(seg, _meshes["segment_road_dashes"], null, Vector3.ZERO)
 
 	# 5. Overhead galvanized steel truss gantry spaced every 120 m (SEGMENT_COUNT=9, idx 1/4/7)
 	if idx % 3 == 1:
@@ -496,7 +504,7 @@ func _build_segment(idx: int) -> Node3D:
 		gantry.position = Vector3(0.0, 0.0, -6.0)
 		seg.add_child(gantry)
 
-	# 6. Flanking architectural skyscrapers (brick/concrete PBR + reflective glass + anchored billboards)
+	# 6. Flanking architectural skyscrapers (cached shared ArrayMeshes + anchored billboards)
 	_populate_skyline(seg, idx)
 
 	return seg
@@ -527,9 +535,8 @@ func _add_strut(
 	parent.add_child(mi)
 
 
-func _build_railway_gantry(idx: int) -> Node3D:
-	var g := Node3D.new()
-	g.name = "RailwayGantry_%d" % idx
+func _build_shared_gantry_frame_mesh() -> ArrayMesh:
+	var batch := CityAssetsBuilder.MeshBatcher.new()
 	var steel: Material = _materials["gantry_steel"]
 	var steel_dark: Material = _materials["gantry_steel_dark"]
 	var half_span: float = DECK_WIDTH * 0.5 - 0.12
@@ -541,29 +548,26 @@ func _build_railway_gantry(idx: int) -> Node3D:
 	# Twin braced vertical columns seated on stepped concrete pedestals at each parapet edge
 	for side in [-1.0, 1.0]:
 		var px: float = side * half_span
-		# Concrete pedestal anchored into the viaduct deck
-		_add_mesh(g, _meshes["gantry_plinth"], _materials["concrete_plinth"], Vector3(px, 0.55, 0.0))
-		_add_mesh(g, _meshes["gantry_baseplate"], steel_dark, Vector3(px, 1.16, 0.0))
+		batch.add_box(Vector3(px, 0.55, 0.0), Vector3(0.84, 1.15, 1.05), _materials["concrete_plinth"])
+		batch.add_box(Vector3(px, 1.16, 0.0), Vector3(0.62, 0.08, 0.86), steel_dark)
 
-		# Front & rear steel column legs
 		for zs in [-1.0, 1.0]:
 			var pz: float = zs * leg_z_half
-			_add_mesh(g, _meshes["gantry_post_thin"], steel, Vector3(px, 4.25, pz))
+			batch.add_box(Vector3(px, 4.25, pz), Vector3(0.18, 6.2, 0.18), steel)
 
-		# Horizontal rungs & X-bracing diagonals along column height
 		var levels: Array[float] = [1.45, 2.75, 4.05, 5.35, 6.20, 7.15]
 		for i in range(levels.size()):
 			var y_lvl: float = levels[i]
-			_add_strut(g, Vector3(px, y_lvl, -leg_z_half), Vector3(px, y_lvl, leg_z_half), 0.10, steel_dark)
+			batch.add_strut(Vector3(px, y_lvl, -leg_z_half), Vector3(px, y_lvl, leg_z_half), 0.10, steel_dark)
 			if i < levels.size() - 1:
 				var y_next: float = levels[i + 1]
-				_add_strut(g, Vector3(px, y_lvl, -leg_z_half), Vector3(px, y_next, leg_z_half), 0.075, steel)
-				_add_strut(g, Vector3(px, y_lvl, leg_z_half), Vector3(px, y_next, -leg_z_half), 0.075, steel)
+				batch.add_strut(Vector3(px, y_lvl, -leg_z_half), Vector3(px, y_next, leg_z_half), 0.075, steel)
+				batch.add_strut(Vector3(px, y_lvl, leg_z_half), Vector3(px, y_next, -leg_z_half), 0.075, steel)
 
 	# Four main horizontal truss chords (double upper & lower beams)
 	for cy in [chord_y_bot, chord_y_top]:
 		for zs in [-1.0, 1.0]:
-			_add_mesh(g, _meshes["gantry_chord"], steel, Vector3(0.0, cy, zs * truss_z_half))
+			batch.add_box(Vector3(0.0, cy, zs * truss_z_half), Vector3(DECK_WIDTH + 0.5, 0.18, 0.18), steel)
 
 	# Warren truss vertical posts, diagonal web braces, & top/bottom lateral cross-ties
 	var bay_count: int = 8
@@ -574,25 +578,41 @@ func _build_railway_gantry(idx: int) -> Node3D:
 		var bx: float = x_start + float(b) * bay_w
 		for zs in [-1.0, 1.0]:
 			var bz: float = zs * truss_z_half
-			_add_strut(g, Vector3(bx, chord_y_bot, bz), Vector3(bx, chord_y_top, bz), 0.09, steel)
+			batch.add_strut(Vector3(bx, chord_y_bot, bz), Vector3(bx, chord_y_top, bz), 0.09, steel)
 		for cy in [chord_y_bot, chord_y_top]:
-			_add_strut(g, Vector3(bx, cy, -truss_z_half), Vector3(bx, cy, truss_z_half), 0.09, steel_dark)
+			batch.add_strut(Vector3(bx, cy, -truss_z_half), Vector3(bx, cy, truss_z_half), 0.09, steel_dark)
 		if b < bay_count:
 			var bx_next: float = bx + bay_w
 			var y_a: float = chord_y_bot if (b % 2 == 0) else chord_y_top
 			var y_b: float = chord_y_top if (b % 2 == 0) else chord_y_bot
 			for zs in [-1.0, 1.0]:
 				var bz: float = zs * truss_z_half
-				_add_strut(g, Vector3(bx, y_a, bz), Vector3(bx_next, y_b, bz), 0.08, steel)
-			# Plan-view diagonal bracing across top chord
-			_add_strut(g, Vector3(bx, chord_y_top, -truss_z_half), Vector3(bx_next, chord_y_top, truss_z_half), 0.065, steel_dark)
+				batch.add_strut(Vector3(bx, y_a, bz), Vector3(bx_next, y_b, bz), 0.08, steel)
+			batch.add_strut(Vector3(bx, chord_y_top, -truss_z_half), Vector3(bx_next, chord_y_top, truss_z_half), 0.065, steel_dark)
 
-	# Realistic catenary dropper brackets & ceramic insulators over each of the 3 rail lanes
+	# Catenary dropper brackets & ceramic insulators over each of the 3 rail lanes
 	for lane in [-1, 0, 1]:
 		var lx: float = float(lane) * LANE_WIDTH
-		_add_strut(g, Vector3(lx, chord_y_bot, 0.0), Vector3(lx, chord_y_bot - 0.58, 0.0), 0.08, steel_dark)
-		_add_mesh(g, _box(Vector3(0.20, 0.28, 0.20)), _materials["insulator_ceramic"], Vector3(lx, chord_y_bot - 0.42, 0.0))
-		_add_mesh(g, _box(Vector3(0.32, 0.08, 0.08)), steel, Vector3(lx, chord_y_bot - 0.60, 0.0))
+		batch.add_strut(Vector3(lx, chord_y_bot, 0.0), Vector3(lx, chord_y_bot - 0.58, 0.0), 0.08, steel_dark)
+		batch.add_box(Vector3(lx, chord_y_bot - 0.42, 0.0), Vector3(0.20, 0.28, 0.20), _materials["insulator_ceramic"])
+		batch.add_box(Vector3(lx, chord_y_bot - 0.60, 0.0), Vector3(0.32, 0.08, 0.08), steel)
+
+	# Physical steel hanger arms & rear gussets connecting sign cabinet to truss chord
+	for hx in [-2.3, 2.3]:
+		batch.add_strut(Vector3(hx, chord_y_top - 0.06, truss_z_half), Vector3(hx, chord_y_bot - 0.06, truss_z_half + 0.16), 0.08, steel_dark)
+		batch.add_strut(Vector3(hx, chord_y_bot, truss_z_half), Vector3(hx, chord_y_bot - 0.36, truss_z_half + 0.16), 0.09, steel_dark)
+
+	return batch.commit_to_array_mesh()
+
+
+func _build_railway_gantry(idx: int) -> Node3D:
+	var g := Node3D.new()
+	g.name = "RailwayGantry_%d" % idx
+	var chord_y_bot: float = 6.20
+	var truss_z_half: float = 0.30
+
+	# Reuse single cached Warren-truss steel frame ArrayMesh across all gantries
+	_add_mesh(g, _meshes["gantry_frame"], null, Vector3.ZERO)
 
 	# Clean, restrained railway signage physically suspended from the lower truss chord
 	var sign_texts: Array[String] = [
@@ -611,44 +631,52 @@ func _build_railway_gantry(idx: int) -> Node3D:
 	railway_sign.position = Vector3(0.0, chord_y_bot - 0.42, truss_z_half + 0.26)
 	g.add_child(railway_sign)
 
-	# Physical steel hanger arms & rear gussets connecting sign cabinet to truss chord
-	for hx in [-2.3, 2.3]:
-		_add_strut(g, Vector3(hx, chord_y_top - 0.06, truss_z_half), Vector3(hx, chord_y_bot - 0.06, truss_z_half + 0.16), 0.08, steel_dark)
-		_add_strut(g, Vector3(hx, chord_y_bot, truss_z_half), Vector3(hx, chord_y_bot - 0.36, truss_z_half + 0.16), 0.09, steel_dark)
-
 	return g
 
 
 func _populate_skyline(seg: Node3D, idx: int) -> void:
+	# Reuse cached architectural ArrayMeshes across the 3-segment skyline rhythm
+	# (cuts 36 full SurfaceTool building bakes down to <= 10 shared cached meshes!)
+	var pattern_idx: int = idx % 3
 	for side in [-1.0, 1.0]:
+		var side_key: int = 1 if side > 0.0 else 0
 		for slot in range(2):
-			var seed_val: int = idx * 17 + slot * 7 + (3 if side > 0.0 else 11)
-			var b_width: float = 12.4 + float(seed_val % 5) * 1.3
-			var b_depth: float = 15.8 + float((seed_val * 3) % 4) * 1.0
-			var b_height: float = 30.0 + float((seed_val * 5) % 9) * 3.2
+			var has_facade_board: bool = (
+				(slot == 0 and side < 0.0 and pattern_idx == 1)
+				or (slot == 1 and side > 0.0 and pattern_idx == 1)
+				or (slot == 1 and side < 0.0 and pattern_idx == 0)
+			)
+			var archetype_idx: int = (pattern_idx * 2 + slot + side_key) % 3
+			if has_facade_board and archetype_idx == 2:
+				archetype_idx = (pattern_idx + slot) % 2
+
+			var variant_idx: int = (pattern_idx + slot) % 2
+			var template_seed: int = archetype_idx * 19 + side_key * 11 + variant_idx * 7 + 3
+			var b_width: float = 12.6 + float(template_seed % 4) * 1.3
+			var b_depth: float = 16.0 + float((template_seed * 3) % 3) * 1.1
+			var b_height: float = 32.0 + float((template_seed * 5) % 6) * 3.6
 			var bx: float = side * (21.5 + b_width * 0.5)
 			var bz: float = -10.0 + float(slot) * 20.0
 
-			# Cycle richly across all 3 architectural archetypes; keep facade-billboard
-			# hosts on vertical-envelope archetypes (0 = Glass Tower, 1 = Brick Loft)
-			var has_facade_board: bool = (
-				(slot == 0 and side < 0.0 and (idx == 1 or idx == 4 or idx == 7))
-				or (slot == 1 and side > 0.0 and (idx == 1 or idx == 4 or idx == 7))
-				or (slot == 1 and side < 0.0 and (idx == 0 or idx == 3 or idx == 6))
-			)
-			var archetype_idx: int = (idx * 2 + slot + (1 if side > 0.0 else 0)) % 3
-			if has_facade_board and archetype_idx == 2:
-				archetype_idx = (idx + slot) % 2
+			var cache_key: String = "%d_%d_%d" % [archetype_idx, side_key, variant_idx]
+			if not _building_mesh_cache.has(cache_key):
+				_building_mesh_cache[cache_key] = CityAssetsBuilder.build_building_mesh(
+					archetype_idx,
+					b_width,
+					b_depth,
+					b_height,
+					side,
+					template_seed,
+					_materials
+				)
 
-			var building: Node3D = CityAssetsBuilder.build_building(
-				archetype_idx,
-				b_width,
-				b_depth,
-				b_height,
-				side,
-				seed_val,
-				_materials
-			)
+			var building := Node3D.new()
+			building.name = "Building_%d_%d_%d" % [idx, side_key, slot]
+			var mi := MeshInstance3D.new()
+			mi.name = "BuildingMesh"
+			mi.mesh = _building_mesh_cache[cache_key] as ArrayMesh
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			building.add_child(mi)
 			building.position = Vector3(bx, AVENUE_Y, bz)
 			seg.add_child(building)
 
@@ -948,15 +976,25 @@ func _build_train_consist(car_count: int, with_ramp: bool) -> Node3D:
 
 
 func _build_train_car(is_front: bool, is_rear: bool, has_front_ramp: bool = false) -> Node3D:
-	return CityAssetsBuilder.build_train_car(
-		is_front,
-		is_rear,
-		has_front_ramp,
-		TRAIN_CAR_LENGTH,
-		TRAIN_WIDTH,
-		TRAIN_HEIGHT,
-		_materials
-	)
+	var cache_key: String = "%s_%s_%s" % [is_front, is_rear, has_front_ramp]
+	if not _train_car_mesh_cache.has(cache_key):
+		_train_car_mesh_cache[cache_key] = CityAssetsBuilder.build_train_car_mesh(
+			is_front,
+			is_rear,
+			has_front_ramp,
+			TRAIN_CAR_LENGTH,
+			TRAIN_WIDTH,
+			TRAIN_HEIGHT,
+			_materials
+		)
+	var car := Node3D.new()
+	car.name = "TrainCar"
+	var mi := MeshInstance3D.new()
+	mi.name = "TrainCarMesh"
+	mi.mesh = _train_car_mesh_cache[cache_key] as ArrayMesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	car.add_child(mi)
+	return car
 
 
 func _build_lower_traffic() -> void:

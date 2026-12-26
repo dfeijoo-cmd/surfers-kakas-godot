@@ -1,8 +1,9 @@
-[gd_scene load_steps=8 format=3 uid="uid://c8surfersmain01"]
+[gd_scene load_steps=9 format=3 uid="uid://c8surfersmain01"]
 
 [ext_resource type="Script" path="res://scripts/WorldBuilder.gd" id="2_world"]
 [ext_resource type="Script" path="res://scripts/RunnerController.gd" id="3_runner"]
 [ext_resource type="Script" path="res://scripts/CaptureEvidence.gd" id="4_capture"]
+[ext_resource type="Script" path="res://scripts/CollectiblesManager.gd" id="5_collectibles"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
 sky_top_color = Color(0.082353, 0.294118, 0.721569, 1)
@@ -76,11 +77,11 @@ directional_shadow_blend_splits = true
 directional_shadow_max_distance = 130.0
 
 [node name="ReflectionProbe" type="ReflectionProbe" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 11, -42)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 11, -36)
 update_mode = 0
-intensity = 1.55
-max_distance = 200.0
-size = Vector3(110, 64, 240)
+intensity = 1.15
+max_distance = 120.0
+size = Vector3(72, 44, 150)
 interior = false
 box_projection = true
 ambient_mode = 1
@@ -96,6 +97,13 @@ camera_path = NodePath("../MainCamera")
 status_label_path = NodePath("../HUD/TopBar/VBox/StatusLabel")
 reflection_probe_path = NodePath("../ReflectionProbe")
 
+[node name="CollectiblesManager" type="Node3D" parent="."]
+script = ExtResource("5_collectibles")
+world_builder_path = NodePath("../WorldBuilder")
+runner_path = NodePath("../Runner")
+camera_path = NodePath("../MainCamera")
+hud_layer_path = NodePath("../HUD")
+
 [node name="MainCamera" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.999391, 0.0348995, 0, -0.0348995, 0.999391, 0, 2.35, 4.95)
 current = true
@@ -108,7 +116,7 @@ far = 420.0
 [node name="TopBar" type="PanelContainer" parent="HUD"]
 offset_left = 36.0
 offset_top = 56.0
-offset_right = 700.0
+offset_right = 780.0
 offset_bottom = 172.0
 theme_override_styles/panel = SubResource("StyleBoxFlat_hud")
 
@@ -126,7 +134,7 @@ text = "SURFERS KAKA'S EDITION · VULKAN"
 layout_mode = 2
 theme_override_colors/font_color = Color(0.88, 0.93, 1, 0.95)
 theme_override_font_sizes/font_size = 24
-text = "LANE CENTER · RUN · 0 m · 18 m/s"
+text = "PTS 0 · 0 m · 18 m/s · CENTER · RUN"
 
 [node name="CaptureEvidence" type="Node" parent="."]
 script = ExtResource("4_capture")

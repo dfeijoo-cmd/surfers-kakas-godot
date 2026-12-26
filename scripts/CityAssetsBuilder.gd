@@ -51,9 +51,9 @@ static func _ensure_train_pbr_textures() -> void:
 	_brushed_metal_rough = ImageTexture.create_from_image(rough_img)
 
 
-## Shared lightweight spatial shader for semi-damp asphalt & viaduct trackbed.
-## Produces natural dry zones (roughness ~0.82) and reflective puddle patches
-## (roughness ~0.08, clearcoat ~0.90) locked to mesh-local coordinates.
+## Shared lightweight spatial shader for mostly-dry asphalt & viaduct trackbed.
+## Predominantly dry textured asphalt (roughness ~0.86) with dispersed ~20-25% damp
+## patches (roughness ~0.26, clearcoat <= 0.40) locked to mesh-local coordinates.
 static func _get_wet_pavement_shader() -> Shader:
 	if _wet_pavement_shader != null:
 		return _wet_pavement_shader
@@ -68,10 +68,10 @@ uniform sampler2D rough_tex : hint_roughness_r, filter_linear_mipmap_anisotropic
 uniform vec4 albedo_tint : source_color = vec4(0.54, 0.56, 0.58, 1.0);
 uniform float uv_scale = 0.16;
 uniform float normal_scale = 1.2;
-uniform float dry_roughness = 0.82;
-uniform float wet_roughness = 0.08;
-uniform float wet_clearcoat = 0.90;
-uniform float puddle_amount = 0.44;
+uniform float dry_roughness = 0.86;
+uniform float wet_roughness = 0.26;
+uniform float wet_clearcoat = 0.36;
+uniform float puddle_amount = 0.22;
 uniform float puddle_scale = 0.11;
 uniform float puddle_seed = 0.0;
 
@@ -116,28 +116,28 @@ void fragment() {
 	float rough_tex_val = texture(rough_tex, p_uv).r;
 	vec3 nor_tex_val = texture(normal_tex, p_uv).rgb;
 
-	// Lightweight 2-octave procedural moisture/puddle mask on horizontal top surfaces
+	// Lightweight 2-octave procedural moisture mask calibrated for ~20-25% dispersed damp patches
 	vec2 np = v_local_pos.xz * vec2(puddle_scale * 1.15, puddle_scale * 0.72) + vec2(puddle_seed * 7.3, puddle_seed * 3.1);
 	float n = vnoise(np) * 0.65 + vnoise(np * 2.35 + vec2(4.7, 9.2)) * 0.35;
-	float thresh = 1.0 - clamp(puddle_amount, 0.05, 0.85);
+	float thresh = 0.75 - clamp(puddle_amount, 0.05, 0.85) * 0.55;
 	float top_mask = smoothstep(0.65, 0.92, v_local_norm.y);
-	float damp = smoothstep(thresh - 0.14, thresh + 0.04, n) * top_mask;
-	float puddle = smoothstep(thresh - 0.02, thresh + 0.10, n) * top_mask;
+	float damp = smoothstep(thresh - 0.05, thresh + 0.03, n) * top_mask;
+	float puddle = smoothstep(thresh, thresh + 0.08, n) * top_mask;
 
-	// Wet concrete/asphalt darkens smoothly and becomes mirror-reflective in puddles
-	vec3 final_col = mix(tex_col, tex_col * 0.58, damp * 0.65 + puddle * 0.35);
-	float base_rough = clamp(mix(dry_roughness - 0.06, dry_roughness + 0.08, rough_tex_val), 0.68, 0.94);
-	float damp_rough = mix(base_rough, 0.34, damp * 0.75);
+	// Mostly dry textured asphalt with restrained damp darkening & soft sheen (no mirror ice-rink look)
+	vec3 final_col = mix(tex_col, tex_col * 0.74, damp * 0.45 + puddle * 0.55);
+	float base_rough = clamp(mix(dry_roughness - 0.04, dry_roughness + 0.06, rough_tex_val), 0.78, 0.94);
+	float damp_rough = mix(base_rough, 0.50, damp * 0.55);
 	float final_rough = mix(damp_rough, wet_roughness, puddle);
 
 	ALBEDO = final_col;
 	ROUGHNESS = final_rough;
-	METALLIC = mix(0.03, 0.16, puddle);
-	SPECULAR = mix(0.48, 0.92, puddle);
-	CLEARCOAT = wet_clearcoat * puddle + 0.25 * damp * (1.0 - puddle);
-	CLEARCOAT_ROUGHNESS = mix(0.28, 0.04, puddle);
+	METALLIC = mix(0.02, 0.06, puddle);
+	SPECULAR = mix(0.42, 0.58, puddle);
+	CLEARCOAT = clamp(wet_clearcoat * puddle + 0.10 * damp * (1.0 - puddle), 0.0, 0.40);
+	CLEARCOAT_ROUGHNESS = mix(0.44, 0.22, puddle);
 	NORMAL_MAP = nor_tex_val;
-	NORMAL_MAP_DEPTH = mix(normal_scale, 0.06, puddle);
+	NORMAL_MAP_DEPTH = mix(normal_scale, normal_scale * 0.45, puddle);
 }
 """
 	_wet_pavement_shader = sh
@@ -151,7 +151,7 @@ static func create_wet_pavement_material(
 	tint: Color,
 	uv_scale: float = 0.16,
 	normal_scale: float = 1.2,
-	puddle_amount: float = 0.44,
+	puddle_amount: float = 0.22,
 	puddle_scale: float = 0.11,
 	puddle_seed: float = 0.0
 ) -> ShaderMaterial:
@@ -166,9 +166,9 @@ static func create_wet_pavement_material(
 	mat.set_shader_parameter("albedo_tint", tint)
 	mat.set_shader_parameter("uv_scale", uv_scale)
 	mat.set_shader_parameter("normal_scale", normal_scale)
-	mat.set_shader_parameter("dry_roughness", 0.82)
-	mat.set_shader_parameter("wet_roughness", 0.08)
-	mat.set_shader_parameter("wet_clearcoat", 0.90)
+	mat.set_shader_parameter("dry_roughness", 0.86)
+	mat.set_shader_parameter("wet_roughness", 0.26)
+	mat.set_shader_parameter("wet_clearcoat", 0.36)
 	mat.set_shader_parameter("puddle_amount", puddle_amount)
 	mat.set_shader_parameter("puddle_scale", puddle_scale)
 	mat.set_shader_parameter("puddle_seed", puddle_seed)
@@ -295,15 +295,16 @@ static func create_oiled_steel_material(normal_tex: Texture2D = null, rough_tex:
 	return mat
 
 
-## Smooth polished steel for rail heads (no diamond-plate texture) catching sunlight.
+## Realistic darkened steel for rail heads (#58616B, roughness 0.28, clearcoat 0.25)
+## catching sunlight without blowing out into flat white lines.
 static func create_polished_rail_material() -> StandardMaterial3D:
 	var rail := StandardMaterial3D.new()
-	rail.albedo_color = Color(0.66, 0.70, 0.75, 1.0)
-	rail.metallic = 0.92
-	rail.roughness = 0.18
+	rail.albedo_color = Color(0.345098, 0.380392, 0.419608, 1.0) # #58616B
+	rail.metallic = 0.88
+	rail.roughness = 0.28
 	rail.clearcoat_enabled = true
-	rail.clearcoat = 0.6
-	rail.clearcoat_roughness = 0.12
+	rail.clearcoat = 0.25
+	rail.clearcoat_roughness = 0.22
 	rail.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return rail
 
@@ -356,16 +357,45 @@ class MeshBatcher:
 		var xform := Transform3D(basis, (p0 + p1) * 0.5)
 		_get_st(mat).append_from(CityAssetsBuilder._unit_box, 0, xform)
 
-	func commit_to_mesh_instance(node_name: String) -> MeshInstance3D:
+	func commit_to_array_mesh() -> ArrayMesh:
 		var mesh := ArrayMesh.new()
 		for mat in _order:
 			var st: SurfaceTool = _tools[mat]
 			st.commit(mesh)
+		return mesh
+
+	func commit_to_mesh_instance(node_name: String) -> MeshInstance3D:
 		var mi := MeshInstance3D.new()
 		mi.name = node_name
-		mi.mesh = mesh
+		mi.mesh = commit_to_array_mesh()
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		return mi
+
+
+## Builds and returns the shared ArrayMesh for one of 3 detailed 3D architectural archetypes.
+static func build_building_mesh(
+	archetype_idx: int,
+	width: float,
+	depth: float,
+	height: float,
+	side: float,
+	seed_val: int,
+	materials: Dictionary
+) -> ArrayMesh:
+	_ensure_primitives()
+	var batch := MeshBatcher.new()
+	var in_dir: float = -side
+	var arch: int = posmod(archetype_idx, 3)
+
+	match arch:
+		0:
+			_build_modern_glass_tower(batch, width, depth, height, in_dir, seed_val, materials)
+		1:
+			_build_brick_loft_building(batch, width, depth, height, in_dir, seed_val, materials)
+		_:
+			_build_stepped_concrete_building(batch, width, depth, height, in_dir, seed_val, materials)
+
+	return batch.commit_to_array_mesh()
 
 
 ## Builds one of 3 detailed 3D architectural building archetypes.
@@ -379,24 +409,20 @@ static func build_building(
 	seed_val: int,
 	materials: Dictionary
 ) -> Node3D:
-	_ensure_primitives()
 	var root := Node3D.new()
-	var batch := MeshBatcher.new()
-	var in_dir: float = -side
 	var arch: int = posmod(archetype_idx, 3)
-
 	match arch:
 		0:
 			root.name = "ModernGlassTower_%d" % seed_val
-			_build_modern_glass_tower(batch, width, depth, height, in_dir, seed_val, materials)
 		1:
 			root.name = "BrickLoftBuilding_%d" % seed_val
-			_build_brick_loft_building(batch, width, depth, height, in_dir, seed_val, materials)
 		_:
 			root.name = "SteppedConcreteTower_%d" % seed_val
-			_build_stepped_concrete_building(batch, width, depth, height, in_dir, seed_val, materials)
 
-	var mi: MeshInstance3D = batch.commit_to_mesh_instance("BuildingMesh")
+	var mi := MeshInstance3D.new()
+	mi.name = "BuildingMesh"
+	mi.mesh = build_building_mesh(archetype_idx, width, depth, height, side, seed_val, materials)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	root.add_child(mi)
 	return root
 
@@ -1016,10 +1042,10 @@ static func _build_stepped_concrete_building(
 	b.add_cylinder(Vector3(top_ox + 0.8, h + 4.0, top_oz), 0.09, 3.8, steel)
 
 
-## Builds a realistic 3D metropolitan train car with lacquered metallic clearcoat bodywork,
-## subtle brushed-metal PBR normals, crisp dark door & panel seam lines, mirror-dark windows
-## with subtle warm cabin ceiling strip, emissive LED headlights + DRL, and oiled steel bogies/wheels.
-static func build_train_car(
+## Builds and returns the shared ArrayMesh for a realistic 3D metropolitan train car
+## with lacquered metallic clearcoat bodywork, subtle brushed-metal PBR normals,
+## crisp dark door & panel seam lines, mirror-dark windows, LED headlights + DRL, and oiled steel bogies.
+static func build_train_car_mesh(
 	is_front: bool,
 	is_rear: bool,
 	has_front_ramp: bool,
@@ -1027,10 +1053,8 @@ static func build_train_car(
 	train_width: float,
 	train_height: float,
 	materials: Dictionary
-) -> Node3D:
+) -> ArrayMesh:
 	_ensure_primitives()
-	var car := Node3D.new()
-	car.name = "TrainCar"
 	var b := MeshBatcher.new()
 
 	var body_steel: Material = materials["train_steel"]
@@ -1250,6 +1274,23 @@ static func build_train_car(
 			b.add_box(Vector3(rx, 1.06, rz - 0.14), Vector3(0.46, 0.24, 0.14), dark_frame)
 			b.add_box(Vector3(rx, 1.06, rz - 0.19), Vector3(0.36, 0.15, 0.08), taillight)
 
-	var mi: MeshInstance3D = b.commit_to_mesh_instance("TrainCarMesh")
+	return b.commit_to_array_mesh()
+
+
+static func build_train_car(
+	is_front: bool,
+	is_rear: bool,
+	has_front_ramp: bool,
+	car_length: float,
+	train_width: float,
+	train_height: float,
+	materials: Dictionary
+) -> Node3D:
+	var car := Node3D.new()
+	car.name = "TrainCar"
+	var mi := MeshInstance3D.new()
+	mi.name = "TrainCarMesh"
+	mi.mesh = build_train_car_mesh(is_front, is_rear, has_front_ramp, car_length, train_width, train_height, materials)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	car.add_child(mi)
 	return car

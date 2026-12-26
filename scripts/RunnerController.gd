@@ -29,9 +29,9 @@ const RUN_ANIM_SPEED_MAX: float = 1.65
 const FOV_MIN: float = 68.0
 const FOV_MAX: float = 77.0
 const FOV_LERP_SPEED: float = 5.0
-const PROBE_SYNC_INTERVAL_M: float = 25.0
+const PROBE_SYNC_INTERVAL_M: float = 40.0
 const PROBE_HEIGHT_Y: float = 11.0
-const PROBE_FORWARD_OFFSET_Z: float = -42.0
+const PROBE_FORWARD_OFFSET_Z: float = -36.0
 
 @export var world_builder_path: NodePath = NodePath("../WorldBuilder")
 @export var camera_path: NodePath = NodePath("../MainCamera")
@@ -56,6 +56,7 @@ var _roll_timer: float = 0.0
 var _fast_dropping: bool = false
 var _bank_angle: float = 0.0
 var _current_speed: float = INITIAL_SPEED
+var _score: int = 0
 var _last_probe_refresh_dist: float = 0.0
 var _last_probe_sync_z: float = 0.0
 var _probe_rebake_frames: int = 0
@@ -189,12 +190,30 @@ func _process(delta: float) -> void:
 	# 5b. Keep ReflectionProbe synced to runner Z and refresh cubemap every ~25 m (60 FPS friendly)
 	_update_dynamic_reflection_probe(dist_f)
 
-	# 6. Update minimal HUD telemetry
+	# 6. Update minimal HUD telemetry (points + meters + speed + lane/state)
 	if _status_label != null:
 		var lane_name: String = ["LEFT", "CENTER", "RIGHT"][_current_lane + 1]
 		var state_name: String = "ROOF" if position.y > 1.5 else ("ROLL" if _is_rolling else ("JUMP" if not _is_grounded else "RUN"))
 		var dist_m: int = int(dist_f)
-		_status_label.text = "LANE %s · %s · %d m · %d m/s" % [lane_name, state_name, dist_m, int(roundf(_current_speed))]
+		_status_label.text = "PTS %d · %d m · %d m/s · %s · %s" % [_score, dist_m, int(roundf(_current_speed)), lane_name, state_name]
+
+
+func add_score(points: int) -> int:
+	_score += points
+	return _score
+
+
+func get_score() -> int:
+	return _score
+
+
+func get_chest_world_position() -> Vector3:
+	var chest_y: float = 0.56 if _is_rolling else 1.06
+	return global_position + Vector3(0.0, chest_y, -0.10)
+
+
+func is_rolling() -> bool:
+	return _is_rolling
 
 
 func _init_reflection_probe_tracking() -> void:
@@ -203,9 +222,9 @@ func _init_reflection_probe_tracking() -> void:
 	_reflection_probe.interior = false
 	_reflection_probe.box_projection = true
 	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
-	_reflection_probe.intensity = 1.55
-	_reflection_probe.max_distance = 200.0
-	_reflection_probe.size = Vector3(110.0, 64.0, 240.0)
+	_reflection_probe.intensity = 1.15
+	_reflection_probe.max_distance = 120.0
+	_reflection_probe.size = Vector3(72.0, 44.0, 150.0)
 	_reflection_probe.position = Vector3(0.0, PROBE_HEIGHT_Y, position.z + PROBE_FORWARD_OFFSET_Z)
 	_last_probe_sync_z = position.z
 	_last_probe_refresh_dist = _world_builder.get_distance_traveled() if _world_builder != null else 0.0
