@@ -1,0 +1,34 @@
+# Godot 4 generated cache and temporary files
+.godot/
+*.translation
+
+# Auto-extracted Mixamo FBX textures (re-extracted cleanly during godot --import using [importer_defaults])
+assets/models/runner_run_*.png
+assets/models/runner_run_*.png.import
+
+# Mono / C# (unused)
+.mono/
+data_*/
+mono_crash.*.json
+
+# Exported builds & signatures
+*.apk
+*.aab
+*.idsig
+*.ipa
+*.pck
+build/
+dist/
+export/
+
+# Visual evidence & local captures
+evidence/
+screenshots/
+*.tmp
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~

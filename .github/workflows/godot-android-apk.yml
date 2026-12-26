@@ -1,0 +1,152 @@
+name: Godot 4.8 Android Release APK & Visual Evidence
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_TEMPLATE_DIR: "4.8.stable"
+  APK_FILENAME: "surfers-kakas-godot.apk"
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Cache Godot 4.8-stable editor and export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/godot-4.8-stable
+            ~/.local/share/godot/export_templates/4.8.stable
+          key: godot-${{ env.GODOT_VERSION }}-linux-android-templates-v1
+
+      - name: Download Godot 4.8-stable and Export Templates (on cache miss)
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/godot-4.8-stable" "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+
+          echo "Downloading Godot ${GODOT_VERSION} Linux x86_64..."
+          curl -fsSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -o /tmp/godot.zip -d "$HOME/.cache/godot-4.8-stable"
+          chmod +x "$HOME/.cache/godot-4.8-stable/Godot_v${GODOT_VERSION}_linux.x86_64"
+          rm -f /tmp/godot.zip
+
+          echo "Downloading Godot ${GODOT_VERSION} Export Templates..."
+          curl -fsSL -o /tmp/templates.tpz \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p /tmp/godot_tpl_extract
+          unzip -o /tmp/templates.tpz -d /tmp/godot_tpl_extract
+          cp -r /tmp/godot_tpl_extract/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/"
+          rm -rf /tmp/templates.tpz /tmp/godot_tpl_extract
+
+      - name: Configure Godot Android SDK & Release signing settings
+        run: |
+          set -euo pipefail
+          GODOT_BIN="$HOME/.cache/godot-4.8-stable/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          "$GODOT_BIN" --version
+
+          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$HOME/.config/godot"
+          cat << EOF > "$HOME/.config/godot/editor_settings-4.8.tres"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${SDK_PATH}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          EOF
+
+          VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+          KEYSTORE_ABS="${GITHUB_WORKSPACE}/android/signing/surfers-dev-release.keystore"
+
+          echo "Configuring export_presets.cfg: versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}"
+          sed -i "s|^version/code=.*|version/code=${VERSION_CODE}|" export_presets.cfg
+          sed -i "s|^version/name=.*|version/name=\"${VERSION_NAME}\"|" export_presets.cfg
+          sed -i "s|^keystore/release=.*|keystore/release=\"${KEYSTORE_ABS}\"|" export_presets.cfg
+
+      - name: Import Godot project assets (ETC2/ASTC + 1024px limit)
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --import --quit
+
+      - name: Export signed Release APK
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --export-release "Android" "${APK_FILENAME}"
+          test -s "${APK_FILENAME}"
+          ls -lh "${APK_FILENAME}"
+
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "${APK_FILENAME}"
+          fi
+
+      - name: Update latest release tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f latest
+          git push -f origin latest
+
+      - name: Publish Release APK to GitHub Releases (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Surfers Kaka's Edition V2 (Godot 4.8 Vulkan APK)"
+          make_latest: true
+          files: ${{ env.APK_FILENAME }}
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: surfers-kakas-godot-apk
+          path: ${{ env.APK_FILENAME }}
+
+      - name: Capture visual evidence screenshots with Lavapipe (Vulkan software)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+          mkdir -p "${GITHUB_WORKSPACE}/screenshots"
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
+          echo "Using Vulkan Lavapipe ICD: ${LVP_ICD:-auto}"
+
+          VK_ICD_FILENAMES="${LVP_ICD}" \
+          LIBGL_ALWAYS_SOFTWARE=1 \
+          MESA_VK_DEVICE_SELECT="llvmpipe" \
+          timeout 150s xvfb-run -a -s "-screen 0 1080x2400x24" \
+            "$GODOT_BIN" --rendering-driver vulkan --rendering-method mobile --resolution 540x1200 \
+            -- --capture-evidence --evidence-dir="${GITHUB_WORKSPACE}/screenshots"
+
+          ls -lh "${GITHUB_WORKSPACE}/screenshots/"
+
+      - name: Upload visual evidence screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-evidence-screenshots
+          path: screenshots/*.png
+          if-no-files-found: warn

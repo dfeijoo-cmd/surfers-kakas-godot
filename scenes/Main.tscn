@@ -1,0 +1,119 @@
+[gd_scene load_steps=9 format=3 uid="uid://c8surfersmain01"]
+
+[ext_resource type="Texture2D" path="res://assets/env/sky.hdr" id="1_sky"]
+[ext_resource type="Script" path="res://scripts/WorldBuilder.gd" id="2_world"]
+[ext_resource type="Script" path="res://scripts/RunnerController.gd" id="3_runner"]
+[ext_resource type="Script" path="res://scripts/CaptureEvidence.gd" id="4_capture"]
+
+[sub_resource type="PanoramaSkyMaterial" id="PanoramaSkyMaterial_1"]
+panorama = ExtResource("1_sky")
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("PanoramaSkyMaterial_1")
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+ambient_light_source = 3
+reflected_light_source = 2
+tonemap_mode = 3
+tonemap_exposure = 0.88
+glow_enabled = true
+glow_intensity = 0.45
+glow_bloom = 0.18
+glow_hdr_threshold = 1.25
+fog_enabled = true
+fog_mode = 1
+fog_light_color = Color(0.11, 0.16, 0.25, 1)
+fog_light_energy = 0.78
+fog_density = 0.0085
+fog_depth_begin = 90.0
+fog_depth_end = 260.0
+fog_depth_curve = 1.15
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_hud"]
+bg_color = Color(0.04, 0.07, 0.14, 0.72)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.93, 0.73, 0.0, 0.85)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
+content_margin_left = 20.0
+content_margin_top = 12.0
+content_margin_right = 20.0
+content_margin_bottom = 12.0
+
+[node name="Main" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_1")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.615661, -0.485148, 0.620961, 0, 0.788011, 0.615661, -0.788011, -0.379039, 0.485148, 0, 28, 0)
+light_color = Color(1, 0.94, 0.85, 1)
+light_energy = 1.55
+shadow_enabled = true
+shadow_bias = 0.03
+shadow_normal_bias = 1.2
+directional_shadow_mode = 2
+directional_shadow_blend_splits = true
+directional_shadow_max_distance = 110.0
+
+[node name="ReflectionProbe" type="ReflectionProbe" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6.5, -45)
+update_mode = 0
+intensity = 1.0
+size = Vector3(38, 22, 160)
+box_projection = true
+ambient_mode = 1
+
+[node name="WorldBuilder" type="Node3D" parent="."]
+script = ExtResource("2_world")
+reflection_probe_path = NodePath("../ReflectionProbe")
+
+[node name="Runner" type="Node3D" parent="."]
+script = ExtResource("3_runner")
+world_builder_path = NodePath("../WorldBuilder")
+camera_path = NodePath("../MainCamera")
+status_label_path = NodePath("../HUD/TopBar/VBox/StatusLabel")
+
+[node name="MainCamera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.999391, 0.0348995, 0, -0.0348995, 0.999391, 0, 2.35, 4.95)
+current = true
+fov = 72.0
+near = 0.1
+far = 420.0
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="TopBar" type="PanelContainer" parent="HUD"]
+offset_left = 36.0
+offset_top = 56.0
+offset_right = 640.0
+offset_bottom = 172.0
+theme_override_styles/panel = SubResource("StyleBoxFlat_hud")
+
+[node name="VBox" type="VBoxContainer" parent="HUD/TopBar"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TitleLabel" type="Label" parent="HUD/TopBar/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.88, 0.35, 1)
+theme_override_font_sizes/font_size = 30
+text = "SURFERS KAKA'S EDITION · VULKAN"
+
+[node name="StatusLabel" type="Label" parent="HUD/TopBar/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.88, 0.93, 1, 0.95)
+theme_override_font_sizes/font_size = 24
+text = "LANE CENTER · RUN · 0 m"
+
+[node name="CaptureEvidence" type="Node" parent="."]
+script = ExtResource("4_capture")
+camera_path = NodePath("../MainCamera")
+runner_path = NodePath("../Runner")
