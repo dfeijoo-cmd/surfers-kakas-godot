@@ -1369,3 +1369,158 @@ static func attach_train_livery_signage(
 		front_lbl.position = Vector3(0.0, 2.92, half_l + 0.245 + nose_ext * 0.18)
 		car.add_child(front_lbl)
 
+
+## Builds a single batched ArrayMesh for the Subway Tunnel biome segment:
+## dark concrete vault enclosing all 3 tracks (10.8 m ceiling height so rooftop jumps never clip),
+## structural concrete ribs, wall conduits, and rhythmic ceiling LED / amber strips every ~18-20 m.
+static func build_subway_tunnel_mesh(
+	segment_length: float,
+	deck_width: float,
+	materials: Dictionary
+) -> ArrayMesh:
+	_ensure_primitives()
+	var b := MeshBatcher.new()
+
+	var wall_conc: Material = materials.get("tunnel_concrete", materials["concrete_pier"])
+	var rib_conc: Material = materials.get("tunnel_rib", materials["ao_plinth_dark"])
+	var steel_dark: Material = materials["gantry_steel_dark"]
+	var led_white: Material = materials.get("tunnel_led_white", materials["headlight_hdr"])
+	var led_amber: Material = materials.get("tunnel_led_amber", materials["dest_led_amber"])
+
+	var half_w: float = deck_width * 0.5 + 0.38
+	var wall_h: float = 8.4
+	var roof_y: float = 10.8
+
+	# Continuous dark concrete side walls, beveled upper haunches & arched ceiling vault
+	for side in [-1.0, 1.0]:
+		var wx: float = side * half_w
+		b.add_box(Vector3(wx, wall_h * 0.5, 0.0), Vector3(0.76, wall_h, segment_length), wall_conc)
+		# Lower service walkway ledge + steel conduit pipes running horizontally along wall
+		b.add_box(Vector3(wx - side * 0.45, 0.55, 0.0), Vector3(0.45, 1.10, segment_length), rib_conc)
+		b.add_box(Vector3(wx - side * 0.44, 2.40, 0.0), Vector3(0.14, 0.14, segment_length), steel_dark)
+		b.add_box(Vector3(wx - side * 0.44, 2.85, 0.0), Vector3(0.12, 0.12, segment_length), steel_dark)
+		# Beveled upper concrete haunch connecting side wall to high roof slab
+		b.add_box(
+			Vector3(side * (half_w - 1.35), wall_h + 1.15, 0.0),
+			Vector3(3.4, 0.72, segment_length),
+			wall_conc,
+			Vector3(0.0, 0.0, side * 38.0)
+		)
+
+	# Top ceiling slab sealing the tunnel completely from sky light
+	b.add_box(Vector3(0.0, roof_y, 0.0), Vector3(deck_width - 2.0, 0.80, segment_length), wall_conc)
+
+	# Heavy structural concrete arch ribs every 10 m for dramatic parallax depth
+	for rz in [-15.0, -5.0, 5.0, 15.0]:
+		for side in [-1.0, 1.0]:
+			b.add_box(Vector3(side * (half_w - 0.52), wall_h * 0.5, rz), Vector3(0.46, wall_h, 0.72), rib_conc)
+			b.add_box(
+				Vector3(side * (half_w - 1.55), wall_h + 0.95, rz),
+				Vector3(3.2, 0.52, 0.72),
+				rib_conc,
+				Vector3(0.0, 0.0, side * 38.0)
+			)
+		b.add_box(Vector3(0.0, roof_y - 0.45, rz), Vector3(deck_width - 2.6, 0.56, 0.72), rib_conc)
+
+	# Rhythmic ceiling LED + amber wall safety strips spaced every ~18-20 m (-9.5 m and +9.5 m)
+	for lz in [-9.5, 9.5]:
+		# Overhead twin luminous LED light bars recessed in dark aluminum housings
+		for lx in [-2.6, 2.6]:
+			b.add_box(Vector3(lx, roof_y - 0.48, lz), Vector3(0.42, 0.16, 4.4), steel_dark)
+			b.add_box(Vector3(lx, roof_y - 0.58, lz), Vector3(0.28, 0.09, 4.1), led_white)
+		# Center warm amber metro guidance strip on ceiling
+		b.add_box(Vector3(0.0, roof_y - 0.52, lz), Vector3(0.22, 0.10, 3.2), led_amber)
+		# Side wall rhythmic amber LED beacon strips reflecting on the steel rails
+		for side in [-1.0, 1.0]:
+			b.add_box(Vector3(side * (half_w - 0.46), 3.65, lz), Vector3(0.14, 0.26, 2.8), steel_dark)
+			b.add_box(Vector3(side * (half_w - 0.54), 3.65, lz), Vector3(0.08, 0.16, 2.5), led_amber)
+
+	return b.commit_to_array_mesh()
+
+
+## Builds a single batched ArrayMesh for the Elevated Bridge biome metallic railings
+## (replaces heavy enclosed walls with open panoramic metallic balustrades & sunset markers).
+static func build_bridge_railing_mesh(
+	segment_length: float,
+	deck_width: float,
+	materials: Dictionary
+) -> ArrayMesh:
+	_ensure_primitives()
+	var b := MeshBatcher.new()
+
+	var steel: Material = materials["gantry_steel"]
+	var steel_dark: Material = materials["gantry_steel_dark"]
+	var alu: Material = materials["aluminum_trim"]
+	var amber: Material = materials["dest_led_amber"]
+
+	var rail_x: float = deck_width * 0.5 - 0.16
+	for side in [-1.0, 1.0]:
+		var rx: float = side * rail_x
+		# Sleek continuous top, mid, and lower metallic guardrails
+		b.add_box(Vector3(rx, 1.24, 0.0), Vector3(0.12, 0.10, segment_length), alu)
+		b.add_box(Vector3(rx, 0.86, 0.0), Vector3(0.08, 0.07, segment_length), steel)
+		b.add_box(Vector3(rx, 0.48, 0.0), Vector3(0.10, 0.10, segment_length), steel_dark)
+		# Lower structural truss apron hanging under the outer edge of the bridge deck
+		b.add_box(Vector3(rx + side * 0.18, -0.58, 0.0), Vector3(0.22, 0.92, segment_length), steel_dark)
+
+		# Vertical stanchion posts every 4 m + warm glowing edge delineator markers
+		var post_count: int = 10
+		for i in range(post_count):
+			var pz: float = -segment_length * 0.5 + 2.0 + float(i) * 4.0
+			b.add_box(Vector3(rx, 0.64, pz), Vector3(0.12, 1.28, 0.12), steel_dark)
+			if i % 2 == 0:
+				b.add_box(Vector3(rx - side * 0.07, 1.12, pz), Vector3(0.06, 0.10, 0.24), amber)
+
+	return b.commit_to_array_mesh()
+
+
+## Builds a single batched ArrayMesh for an iconic cable-stayed Elevated Bridge pylon tower
+## with twin tapered concrete/steel columns, high cross-beams, and fanning stay cables.
+static func build_bridge_pylon_mesh(
+	_segment_length: float,
+	deck_width: float,
+	materials: Dictionary
+) -> ArrayMesh:
+	_ensure_primitives()
+	var b := MeshBatcher.new()
+
+	var pylon_conc: Material = materials["concrete_deck"]
+	var steel: Material = materials["gantry_steel"]
+	var steel_dark: Material = materials["gantry_steel_dark"]
+	var cable_mat: Material = materials["aluminum_trim"]
+	var beacon: Material = materials["taillight_hdr"]
+
+	var tower_x: float = deck_width * 0.5 + 1.35
+	var tower_h: float = 34.0
+
+	for side in [-1.0, 1.0]:
+		var tx: float = side * tower_x
+		# Heavy pier column rising from below viaduct all the way up to 34 m
+		b.add_box(Vector3(tx, 9.5, 0.0), Vector3(1.65, 36.0, 2.15), pylon_conc)
+		b.add_box(Vector3(tx, 26.5, 0.0), Vector3(1.25, 16.0, 1.55), pylon_conc)
+		# Architectural steel collar bands & red aviation beacon on tower pinnacle
+		b.add_box(Vector3(tx, 15.0, 0.0), Vector3(1.82, 0.55, 2.30), steel_dark)
+		b.add_box(Vector3(tx, 28.0, 0.0), Vector3(1.42, 0.55, 1.72), steel_dark)
+		b.add_box(Vector3(tx, tower_h + 0.65, 0.0), Vector3(0.45, 0.45, 0.45), beacon)
+
+		# Fanning diagonal steel suspension stay cables anchored forward & backward along the deck
+		var cable_zs: Array[float] = [-18.5, -13.0, -7.5, 7.5, 13.0, 18.5]
+		for ci in range(cable_zs.size()):
+			var cz: float = cable_zs[ci]
+			var tier: int = ci % 3
+			var anchor_y: float = 23.0 + float(tier) * 4.2
+			b.add_strut(
+				Vector3(tx - side * 0.35, anchor_y, 0.0),
+				Vector3(side * (deck_width * 0.5 - 0.12), 1.18, cz),
+				0.10,
+				cable_mat
+			)
+
+	# High overhead portal cross-beams (y = 14.5 m & y = 29.0 m — completely clear of camera!)
+	b.add_box(Vector3(0.0, 14.8, 0.0), Vector3(tower_x * 2.0 + 0.8, 1.15, 1.25), pylon_conc)
+	b.add_box(Vector3(0.0, 29.2, 0.0), Vector3(tower_x * 2.0 + 0.4, 1.35, 1.15), pylon_conc)
+	b.add_strut(Vector3(-tower_x + 0.6, 15.2, 0.0), Vector3(tower_x - 0.6, 28.8, 0.0), 0.22, steel)
+	b.add_strut(Vector3(tower_x - 0.6, 15.2, 0.0), Vector3(-tower_x + 0.6, 28.8, 0.0), 0.22, steel)
+
+	return b.commit_to_array_mesh()
+

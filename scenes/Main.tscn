@@ -97,6 +97,8 @@ ambient_mode = 1
 [node name="WorldBuilder" type="Node3D" parent="."]
 script = ExtResource("2_world")
 reflection_probe_path = NodePath("../ReflectionProbe")
+world_environment_path = NodePath("../WorldEnvironment")
+sun_light_path = NodePath("../SunLight")
 
 [node name="Runner" type="Node3D" parent="."]
 script = ExtResource("3_runner")

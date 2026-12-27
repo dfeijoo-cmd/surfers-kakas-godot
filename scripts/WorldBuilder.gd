@@ -1,14 +1,28 @@
 extends Node3D
 class_name WorldBuilder
 
-## Infinite elevated viaduct showcase builder for Surfers Kaka's Edition (Godot 4.8 Mobile Vulkan).
-## Builds PBR concrete viaduct, dark steel rails, detailed metallic blaugrana trains,
-## open lower asphalt avenue with animated traffic, architectural brick/glass skyline,
-## and emissive urban billboards.
+## Infinite 3-biome procedural runner world for Surfers Kaka's Edition V2 (Godot 4.8 Mobile Vulkan).
+## Features:
+##   - 3 rotating dynamic biomes every ~380-450 m with smooth lighting/fog transitions:
+##     1) AVENIDA CENTRAL (Golden Hour skyline + traffic)
+##     2) TÚNEL METRO (dark concrete vault + rhythmic ceiling LEDs + bright train headlights)
+##     3) PUENTE ELEVADO (open panoramic sunset sky + metallic railings + cable-stayed towers)
+##   - True per-run RandomNumberGenerator procedural adrenaline patterns (slaloms, jump->roll,
+##     chained rooftop ramps, narrow corridors, oncoming express trains)
+##   - Progressive oncoming moving trains (25% -> 50% after 600 m) with LED flares & track warnings
+##   - Clean 50 m menu showcase clear zone (Z from +15 to -45 free on all 3 lanes)
+
+signal biome_changed(biome_name: String, accent_color: Color)
 
 enum BarrierType {
 	LOW = 0,
 	HIGH = 1,
+}
+
+enum BiomeType {
+	GOLDEN_AVENUE = 0,
+	SUBWAY_TUNNEL = 1,
+	ELEVATED_BRIDGE = 2,
 }
 
 const LANE_WIDTH: float = 3.0
@@ -23,8 +37,10 @@ const RAMP_LENGTH: float = 7.0
 
 const LOW_BARRIER_HEIGHT: float = 1.05
 const HIGH_BARRIER_CLEARANCE: float = 1.22
-const BARRIER_POOL_SIZE: int = 10
-const BARRIER_GAPS_M: Array[float] = [34.0, 42.0, 38.0, 46.0, 36.0, 44.0]
+const BARRIER_POOL_SIZE: int = 18
+const BIOME_MIN_INTERVAL_M: float = 380.0
+const BIOME_MAX_INTERVAL_M: float = 450.0
+const BIOME_LEAD_OFFSET_M: float = 300.0
 
 const GANTRY_SIGNS: PackedStringArray = [
 	"ESTACIÓN LOS KAKA'S",
@@ -42,14 +58,18 @@ const URBAN_BILLBOARDS: Array[Dictionary] = [
 	{"title": "¿WASHED? ¡NUNCA!", "sub": "LOS KAKA'S EDITION · FULL RITMO", "mat": "sign_face_dark_slate", "accent": "blaugrana_garnet", "size": 86},
 ]
 
-@export var scroll_speed: float = 18.0
+@export var scroll_speed: float = 20.0
 @export var reflection_probe_path: NodePath = NodePath("../ReflectionProbe")
+@export var world_environment_path: NodePath = NodePath("../WorldEnvironment")
+@export var sun_light_path: NodePath = NodePath("../SunLight")
+
+var _rng := RandomNumberGenerator.new()
 
 var _segments: Array[Node3D] = []
+var _segment_meta: Dictionary = {}
 var _segment_gantry_labels: Dictionary = {}
 var _gantry_cycle_idx: int = 0
 var _trains: Array[Dictionary] = []
-var _initial_train_layouts: Array[Dictionary] = []
 var _barriers: Array[Dictionary] = []
 var _traffic_cars: Array[Dictionary] = []
 var _materials: Dictionary = {}
@@ -62,14 +82,28 @@ var _world_container: Node3D
 var _train_container: Node3D
 var _barrier_container: Node3D
 var _traffic_container: Node3D
+var _world_env: WorldEnvironment
+var _sun_light: DirectionalLight3D
+
 var _distance_traveled: float = 0.0
 var _scrolling_active: bool = false
 var _is_paused: bool = false
-var _next_barrier_z: float = -38.0
-var _barrier_spawn_idx: int = 0
+var _next_pattern_z: float = -46.0
+var _last_pattern_id: int = -1
+var _warning_pulse_time: float = 0.0
+
+# 3-Biome dynamic rotation & smooth transition state
+var _spawn_biome: int = BiomeType.GOLDEN_AVENUE
+var _active_biome: int = BiomeType.GOLDEN_AVENUE
+var _next_biome_spawn_dist: float = 110.0
 
 
 func _ready() -> void:
+	_rng.randomize()
+
+	_world_env = get_node_or_null(world_environment_path) as WorldEnvironment
+	_sun_light = get_node_or_null(sun_light_path) as DirectionalLight3D
+
 	_world_container = Node3D.new()
 	_world_container.name = "ViaductSegments"
 	add_child(_world_container)
@@ -89,10 +123,11 @@ func _ready() -> void:
 	_init_materials()
 	_init_shared_meshes()
 	_build_initial_segments()
-	_build_showcase_trains()
+	_init_train_pool()
 	_init_barrier_pool()
 	_build_lower_traffic()
 	_configure_reflection_probe()
+	prepare_menu_showcase()
 
 
 func set_scrolling_active(active: bool) -> void:
@@ -103,81 +138,177 @@ func set_paused(paused: bool) -> void:
 	_is_paused = paused
 
 
-func reset_world_for_new_run() -> void:
-	_distance_traveled = 0.0
+## Cleans and aligns the world for the Start Menu showcase:
+## - First 50+ m of track (Z from +15 to -45) are 100% free of trains and barriers on all 3 lanes
+## - Restores Golden Hour Avenue segments and environment lighting immediately
+func prepare_menu_showcase() -> void:
+	_scrolling_active = false
 	_is_paused = false
-	_scrolling_active = true
+	_distance_traveled = 0.0
+	_spawn_biome = BiomeType.GOLDEN_AVENUE
+	_active_biome = BiomeType.GOLDEN_AVENUE
+	_next_biome_spawn_dist = 120.0
 
-	# Reset trains to deterministic fair opening layout (center lane open at start)
-	for i in range(mini(_trains.size(), _initial_train_layouts.size())):
-		var entry: Dictionary = _trains[i]
-		var cfg: Dictionary = _initial_train_layouts[i]
-		var node: Node3D = entry["node"]
-		node.position = Vector3(float(cfg["lane"]) * LANE_WIDTH, 0.0, float(cfg["z"]))
+	# Align segments cleanly and restore Golden Hour Avenue on every segment
+	for i in range(_segments.size()):
+		var seg: Node3D = _segments[i]
+		seg.position.z = 20.0 - float(i) * SEGMENT_LENGTH
+		_apply_segment_biome(seg, BiomeType.GOLDEN_AVENUE)
 
-	# Clear and respawn fresh well-spaced barriers starting safely ahead
-	_barrier_spawn_idx = 0
-	_next_barrier_z = -38.0
+	if _traffic_container != null:
+		_traffic_container.visible = true
+	_apply_biome_environment(BiomeType.GOLDEN_AVENUE, 1.0)
+
+	# Hide all barriers so the menu frame is 100% unobstructed
 	for b in _barriers:
 		b["active"] = false
 		b["broken"] = false
-		(b["node"] as Node3D).visible = false
-	_populate_barriers_to_horizon()
+		b["near_miss_awarded"] = false
+		var b_node: Node3D = b["node"]
+		b_node.visible = false
+		b_node.position = Vector3(0.0, 0.0, 400.0)
+
+	# Clear all trains from Z in [+15, -45] and park 2 scenic distant trains far ahead (Z <= -68)
+	var parked_scenic: int = 0
+	for entry in _trains:
+		_deactivate_train(entry)
+		if parked_scenic == 0 and not bool(entry["has_ramp"]):
+			_activate_train(entry, -1, -76.0, false, 0.0)
+			parked_scenic += 1
+		elif parked_scenic == 1 and bool(entry["has_ramp"]):
+			_activate_train(entry, 1, -92.0, false, 0.0)
+			parked_scenic += 1
+
+
+func reset_world_for_new_run() -> void:
+	_rng.randomize()
+	_distance_traveled = 0.0
+	_is_paused = false
+	_scrolling_active = true
+	_last_pattern_id = -1
+	_warning_pulse_time = 0.0
+
+	# Start every run in Golden Hour Avenue, scheduling the first biome change at ~380-450 m arrival
+	_spawn_biome = BiomeType.GOLDEN_AVENUE
+	_active_biome = BiomeType.GOLDEN_AVENUE
+	var first_arrival: float = _rng.randf_range(BIOME_MIN_INTERVAL_M, BIOME_MAX_INTERVAL_M)
+	_next_biome_spawn_dist = maxf(60.0, first_arrival - BIOME_LEAD_OFFSET_M)
+
+	for i in range(_segments.size()):
+		var seg: Node3D = _segments[i]
+		seg.position.z = 20.0 - float(i) * SEGMENT_LENGTH
+		_apply_segment_biome(seg, BiomeType.GOLDEN_AVENUE)
+
+	if _traffic_container != null:
+		_traffic_container.visible = true
+	_apply_biome_environment(BiomeType.GOLDEN_AVENUE, 1.0)
+
+	# Clear all pooled obstacles cleanly
+	for entry in _trains:
+		_deactivate_train(entry)
+	for b in _barriers:
+		b["active"] = false
+		b["broken"] = false
+		b["near_miss_awarded"] = false
+		var b_node: Node3D = b["node"]
+		b_node.visible = false
+		b_node.position = Vector3(0.0, 0.0, 400.0)
+
+	# Begin procedural randomized waves safely ahead of runner (first 44 m fair runway)
+	_next_pattern_z = -46.0
+	_populate_world_to_horizon()
 
 
 func _process(delta: float) -> void:
 	if _is_paused:
 		return
 
-	# Keep lower avenue background traffic gently alive even on the 3D Start Menu!
+	# Keep lower avenue background traffic alive during Golden Hour Avenue (even in Menu)
 	var effective_scroll: float = scroll_speed if _scrolling_active else 0.0
-	for car_entry in _traffic_cars:
-		var car_node: Node3D = car_entry["node"]
-		var dir_speed: float = car_entry["speed"]
-		car_node.position.z += (effective_scroll + dir_speed) * delta
-		if car_node.position.z > 55.0:
-			car_node.position.z -= 280.0
-		elif car_node.position.z < -225.0:
-			car_node.position.z += 280.0
+	if _traffic_container != null and _traffic_container.visible:
+		for car_entry in _traffic_cars:
+			var car_node: Node3D = car_entry["node"]
+			var dir_speed: float = car_entry["speed"]
+			car_node.position.z += (effective_scroll + dir_speed) * delta
+			if car_node.position.z > 55.0:
+				car_node.position.z -= 280.0
+			elif car_node.position.z < -225.0:
+				car_node.position.z += 280.0
 
 	if not _scrolling_active:
 		return
 
 	var dz: float = scroll_speed * delta
 	_distance_traveled += dz
+	_warning_pulse_time += delta
 
-	# Recycle viaduct + avenue + skyline segments seamlessly
+	# Advance biome schedule for newly recycled horizon segments (~380-450 m per biome)
+	if _distance_traveled >= _next_biome_spawn_dist:
+		_spawn_biome = (_spawn_biome + 1) % 3
+		_next_biome_spawn_dist += _rng.randf_range(BIOME_MIN_INTERVAL_M, BIOME_MAX_INTERVAL_M)
+
+	# Recycle viaduct segments seamlessly and apply target biome on horizon wrap
 	var recycle_z: float = SEGMENT_LENGTH * 1.5
 	var total_span: float = SEGMENT_LENGTH * float(SEGMENT_COUNT)
+	var runner_seg: Node3D = null
+	var min_abs_z: float = 9999.0
 	for seg in _segments:
 		seg.position.z += dz
 		if seg.position.z > recycle_z:
 			seg.position.z -= total_span
+			_apply_segment_biome(seg, _spawn_biome)
 			if _segment_gantry_labels.has(seg):
 				var g_lbl: Label3D = _segment_gantry_labels[seg]
 				g_lbl.text = GANTRY_SIGNS[_gantry_cycle_idx % GANTRY_SIGNS.size()]
 				_gantry_cycle_idx += 1
+		var az: float = absf(seg.position.z)
+		if az < min_abs_z:
+			min_abs_z = az
+			runner_seg = seg
 
-	# Advance trains (stationary relative to deck move at scroll_speed; oncoming move faster)
+	# Detect physical entry into a new biome right when that segment reaches the runner
+	if runner_seg != null and _segment_meta.has(runner_seg):
+		var cur_seg_biome: int = int(_segment_meta[runner_seg]["biome"])
+		if cur_seg_biome != _active_biome:
+			_active_biome = cur_seg_biome
+			if _traffic_container != null:
+				_traffic_container.visible = (_active_biome == BiomeType.GOLDEN_AVENUE)
+			biome_changed.emit(get_biome_display_name(_active_biome), get_biome_accent_color(_active_biome))
+
+	# Smoothly blend lighting, sky, fog & deck reflections toward active biome
+	_apply_biome_environment(_active_biome, 1.0 - exp(-2.4 * delta))
+
+	# Advance active trains (parked move at scroll_speed; oncoming express trains rush at +14..22 m/s!)
+	var warn_pulse: float = 0.55 + 0.45 * sin(_warning_pulse_time * 18.0)
+	if _materials.has("rail_warning_hdr"):
+		(_materials["rail_warning_hdr"] as StandardMaterial3D).emission_energy_multiplier = 1.6 + warn_pulse * 2.4
+
 	for entry in _trains:
+		if not bool(entry["active"]):
+			continue
 		var node: Node3D = entry["node"]
-		var extra_speed: float = entry["extra_speed"]
+		var extra_speed: float = float(entry["extra_speed"])
 		node.position.z += (scroll_speed + extra_speed) * delta
-		if node.position.z > 42.0:
-			node.position.z -= 260.0
+		var half_len: float = float(entry["body_length"]) * 0.5
+		if node.position.z - half_len > 26.0:
+			_deactivate_train(entry)
 
-	# Advance railway barriers & keep horizon populated safely
-	_next_barrier_z += dz
+	# Advance active railway barriers
 	for b in _barriers:
 		if not bool(b["active"]):
 			continue
 		var b_node: Node3D = b["node"]
 		b_node.position.z += dz
-		if b_node.position.z > 12.0:
+		if b_node.position.z > 14.0:
 			b["active"] = false
 			b["broken"] = false
+			b["near_miss_awarded"] = false
 			b_node.visible = false
-	_populate_barriers_to_horizon()
+			b_node.position = Vector3(0.0, 0.0, 400.0)
+
+	# Advance procedural wave cursor & keep horizon packed with fresh randomized adrenaline patterns
+	_next_pattern_z += dz
+	_populate_world_to_horizon()
 
 
 func get_distance_traveled() -> float:
@@ -190,6 +321,30 @@ func get_scroll_speed() -> float:
 
 func set_scroll_speed(new_speed: float) -> void:
 	scroll_speed = new_speed
+
+
+func get_current_biome() -> int:
+	return _active_biome
+
+
+func get_biome_display_name(biome_id: int) -> String:
+	match biome_id:
+		BiomeType.SUBWAY_TUNNEL:
+			return "TÚNEL METRO"
+		BiomeType.ELEVATED_BRIDGE:
+			return "PUENTE ELEVADO"
+		_:
+			return "AVENIDA CENTRAL"
+
+
+func get_biome_accent_color(biome_id: int) -> Color:
+	match biome_id:
+		BiomeType.SUBWAY_TUNNEL:
+			return Color("#F59E0B")
+		BiomeType.ELEVATED_BRIDGE:
+			return Color("#FB923C")
+		_:
+			return Color("#F5C542")
 
 
 func get_train_entries() -> Array[Dictionary]:
@@ -216,9 +371,32 @@ func break_barrier(entry: Dictionary) -> void:
 	if entry.is_empty():
 		return
 	entry["broken"] = true
+	entry["near_miss_awarded"] = true
 	var b_node: Node3D = entry.get("node", null)
 	if b_node != null:
 		b_node.visible = false
+
+
+## Returns true if there is an active train or barrier in the runner's lane within `ahead_m` ahead.
+func has_obstacle_close_ahead(runner_x: float, runner_z: float, ahead_m: float = 14.0) -> bool:
+	for b in _barriers:
+		if not bool(b["active"]) or bool(b["broken"]):
+			continue
+		var b_node: Node3D = b["node"]
+		if absf(runner_x - b_node.position.x) <= 1.35:
+			var dist_z: float = runner_z - b_node.position.z
+			if dist_z >= -1.0 and dist_z <= ahead_m:
+				return true
+	for entry in _trains:
+		if not bool(entry["active"]):
+			continue
+		var node: Node3D = entry["node"]
+		if absf(runner_x - node.position.x) <= TRAIN_WIDTH * 0.5 + 0.35:
+			var front_z: float = node.position.z + float(entry["body_length"]) * 0.5
+			var dist_z: float = runner_z - front_z
+			if dist_z >= -1.0 and dist_z <= ahead_m:
+				return true
+	return false
 
 
 ## Checks real obstacle collisions against low barriers, high overhead barriers, and solid train fronts/bodies
@@ -258,6 +436,8 @@ func check_obstacle_collision(
 
 	# 2. Check solid train fronts/bodies (respecting inclined boarding ramps & walkable rooftops)
 	for entry in _trains:
+		if not bool(entry["active"]):
+			continue
 		var node: Node3D = entry["node"]
 		var half_w: float = TRAIN_WIDTH * 0.5 + 0.14
 		if absf(runner_x - node.position.x) > half_w:
@@ -285,7 +465,7 @@ func check_obstacle_collision(
 				}
 		else:
 			# Solid front cab (no ramp) or side body impact while below rooftop
-			if runner_z <= front_z + 0.52 and runner_z >= back_z + 0.25:
+			if runner_z <= front_z + 0.55 and runner_z >= back_z + 0.25:
 				return {
 					"kind": "train",
 					"train": entry,
@@ -295,11 +475,81 @@ func check_obstacle_collision(
 	return {}
 
 
+## Detects thrilling Near-Miss events ("¡POR POCO!") when passing within ~2.2 m of an oncoming
+## moving train, dodging out of a train/barrier's path at the last moment, or closely leaping/rolling a barrier.
+func check_near_miss(
+	runner_x: float,
+	runner_y: float,
+	runner_z: float,
+	is_rolling: bool,
+	recent_dodge_timer: float
+) -> Dictionary:
+	# 1. Check oncoming moving trains & last-second train dodges
+	for entry in _trains:
+		if not bool(entry["active"]) or bool(entry["near_miss_awarded"]):
+			continue
+		var node: Node3D = entry["node"]
+		var body_len: float = float(entry["body_length"])
+		var front_z: float = node.position.z + body_len * 0.5
+		var dx: float = absf(runner_x - node.position.x)
+		var dz: float = runner_z - front_z
+		var is_moving: bool = bool(entry["is_moving"])
+
+		# Brushing right past an oncoming express train in adjacent lane or last-second lane dodge (< 2.2 m)
+		if runner_y < TRAIN_HEIGHT - 0.55 and dx >= TRAIN_WIDTH * 0.45 and dx <= LANE_WIDTH + 0.45:
+			if is_moving and dz >= -2.2 and dz <= 2.2:
+				entry["near_miss_awarded"] = true
+				return {
+					"kind": "moving_train",
+					"points": 25,
+					"world_pos": Vector3(node.position.x, 1.4, front_z),
+				}
+			if recent_dodge_timer > 0.0 and not bool(entry["has_ramp"]) and dz >= -2.2 and dz <= 2.0:
+				entry["near_miss_awarded"] = true
+				return {
+					"kind": "train",
+					"points": 25,
+					"world_pos": Vector3(node.position.x, 1.4, front_z),
+				}
+
+	# 2. Check close barrier dodges / clean jump-overs / roll-unders
+	for b in _barriers:
+		if not bool(b["active"]) or bool(b["broken"]) or bool(b["near_miss_awarded"]):
+			continue
+		var b_node: Node3D = b["node"]
+		var dx: float = absf(runner_x - b_node.position.x)
+		var dz: float = runner_z - b_node.position.z
+		var b_type: int = int(b["type"])
+
+		# Cleared right over a low barrier or rolled right underneath a high barrier
+		if dx <= 1.20 and dz >= -0.35 and dz <= 1.65:
+			if (b_type == BarrierType.LOW and runner_y >= 0.80) or (b_type == BarrierType.HIGH and is_rolling):
+				b["near_miss_awarded"] = true
+				return {
+					"kind": "barrier",
+					"points": 25,
+					"world_pos": b_node.global_position + Vector3(0.0, 1.0, 0.0),
+				}
+
+		# Last-second lane dodge passing within ~2.2 m of a barrier
+		if recent_dodge_timer > 0.0 and dx > 1.10 and dx <= LANE_WIDTH + 0.45 and absf(dz) <= 2.2:
+			b["near_miss_awarded"] = true
+			return {
+				"kind": "barrier",
+				"points": 25,
+				"world_pos": b_node.global_position + Vector3(0.0, 1.0, 0.0),
+			}
+
+	return {}
+
+
 ## Returns the walkable surface height (0.0 for viaduct deck, 0..3.25 for ramps, 3.25 for train roofs)
 ## at a given horizontal (x, z) position and current runner height.
 func get_support_height(runner_x: float, runner_z: float, current_y: float) -> float:
 	var support_y: float = 0.0
 	for entry in _trains:
+		if not bool(entry["active"]):
+			continue
 		var node: Node3D = entry["node"]
 		var half_w: float = TRAIN_WIDTH * 0.5 + 0.32
 		if absf(runner_x - node.position.x) > half_w:
@@ -549,8 +799,20 @@ func _init_materials() -> void:
 
 	# Crisp vehicle LED lights (controlled HDR for ACES 1.45 glow threshold)
 	_materials["headlight_hdr"] = _make_emissive_mat(Color(1.0, 0.97, 0.90), 3.20)
+	_materials["headlight_moving_hdr"] = _make_emissive_mat(Color(1.0, 0.99, 0.92), 5.60)
 	_materials["taillight_hdr"] = _make_emissive_mat(Color(1.0, 0.12, 0.08), 2.60)
 	_materials["dest_led_amber"] = _make_emissive_mat(Color(1.0, 0.78, 0.18), 1.85)
+	_materials["rail_warning_hdr"] = _make_emissive_mat(Color(1.0, 0.56, 0.10), 2.80)
+
+	# Subway tunnel biome dark reinforced concrete & rhythmic LED/amber strip lights
+	_materials["tunnel_concrete"] = _make_pbr_mat(
+		"concrete", Color(0.14, 0.16, 0.19), Vector3(0.20, 0.20, 0.20), 0.06, 0.88, 1.30, true
+	)
+	_materials["tunnel_rib"] = _make_pbr_mat(
+		"concrete", Color(0.09, 0.11, 0.14), Vector3(0.25, 0.25, 0.25), 0.08, 0.86, 1.25, true
+	)
+	_materials["tunnel_led_white"] = _make_emissive_mat(Color(0.95, 0.97, 1.0), 3.60)
+	_materials["tunnel_led_amber"] = _make_emissive_mat(Color(1.0, 0.68, 0.16), 3.10)
 
 	# Metallic traffic car paints
 	_materials["car_silver"] = _make_solid_mat(Color(0.74, 0.77, 0.81), 0.78, 0.22)
@@ -628,6 +890,11 @@ func _init_shared_meshes() -> void:
 	# Pre-batch overhead galvanized steel truss gantry frame once and share across all gantries
 	_meshes["gantry_frame"] = _build_shared_gantry_frame_mesh()
 
+	# Pre-batch Subway Tunnel & Elevated Bridge biome ArrayMeshes once (zero runtime allocation!)
+	_meshes["tunnel_vault"] = CityAssetsBuilder.build_subway_tunnel_mesh(SEGMENT_LENGTH, DECK_WIDTH, _materials)
+	_meshes["bridge_railing"] = CityAssetsBuilder.build_bridge_railing_mesh(SEGMENT_LENGTH, DECK_WIDTH, _materials)
+	_meshes["bridge_pylon"] = CityAssetsBuilder.build_bridge_pylon_mesh(SEGMENT_LENGTH, DECK_WIDTH, _materials)
+
 
 func _box(size: Vector3) -> BoxMesh:
 	var key: String = "%.3f_%.3f_%.3f" % [size.x, size.y, size.z]
@@ -665,43 +932,140 @@ func _build_segment(idx: int) -> Node3D:
 	var seg := Node3D.new()
 	seg.name = "Segment_%d" % idx
 
-	# 1. Elevated viaduct trackbed deck, box girder, flanking walkways & safety parapets
+	# 1. Always-present core trackbed deck, box girder, walkways, rails & sleepers
 	_add_mesh(seg, _meshes["deck"], _materials["viaduct_wet_deck"], Vector3(0.0, -0.25, 0.0))
 	_add_mesh(seg, _meshes["girder"], _materials["concrete_pier"], Vector3(0.0, -1.15, 0.0))
-
 	for side in [-1.0, 1.0]:
-		var px: float = side * (DECK_WIDTH * 0.5 - 0.21)
 		_add_mesh(seg, _meshes["viaduct_walkway"], _materials["concrete_deck"], Vector3(side * 4.87, 0.08, 0.0))
-		_add_mesh(seg, _meshes["parapet"], _materials["concrete_parapet"], Vector3(px, 0.36, 0.0))
-		_add_mesh(seg, _meshes["handrail"], _materials["gantry_steel"], Vector3(px, 0.92, 0.0))
-		# Safety stripe along inner parapet curb
-		_add_mesh(seg, _meshes["parapet_stripe"], _materials["hazard_yellow"], Vector3(px - side * 0.22, 0.22, 0.0))
+	_add_mesh(seg, _meshes["segment_rails"], null, Vector3.ZERO)
+	_add_mesh(seg, _meshes["segment_sleepers"], null, Vector3.ZERO)
 
-	# 2. Concrete T-piers down to lower avenue
+	# Concrete T-piers down below deck
 	for z_off in [-10.0, 10.0]:
 		_add_mesh(seg, _meshes["pier_cap"], _materials["concrete_pier"], Vector3(0.0, -1.9, z_off))
 		_add_mesh(seg, _meshes["pier_col"], _materials["concrete_pier"], Vector3(0.0, -5.4, z_off))
 
-	# 3. Shared batched steel rails & cross sleepers across all 3 lanes
-	_add_mesh(seg, _meshes["segment_rails"], null, Vector3.ZERO)
-	_add_mesh(seg, _meshes["segment_sleepers"], null, Vector3.ZERO)
-
-	# 4. Open lower asphalt avenue + sidewalks + shared batched lane markings
-	_add_mesh(seg, _meshes["avenue"], _materials["asphalt"], Vector3(0.0, AVENUE_Y - 0.2, 0.0))
+	# 2. Concrete side parapets (visible in Golden Avenue & Subway Tunnel; swapped on Elevated Bridge)
+	var parapet_group := Node3D.new()
+	parapet_group.name = "ParapetGroup"
+	seg.add_child(parapet_group)
 	for side in [-1.0, 1.0]:
-		_add_mesh(seg, _meshes["sidewalk"], _materials["concrete_deck"], Vector3(side * 24.5, AVENUE_Y + 0.12, 0.0))
-	_add_mesh(seg, _meshes["segment_road_dashes"], null, Vector3.ZERO)
+		var px: float = side * (DECK_WIDTH * 0.5 - 0.21)
+		_add_mesh(parapet_group, _meshes["parapet"], _materials["concrete_parapet"], Vector3(px, 0.36, 0.0))
+		_add_mesh(parapet_group, _meshes["handrail"], _materials["gantry_steel"], Vector3(px, 0.92, 0.0))
+		_add_mesh(parapet_group, _meshes["parapet_stripe"], _materials["hazard_yellow"], Vector3(px - side * 0.22, 0.22, 0.0))
 
-	# 5. Overhead galvanized steel truss gantry spaced every 120 m (SEGMENT_COUNT=9, idx 1/4/7)
+	# 3. Biome 1: Golden Hour Avenue (lower avenue, skyscrapers, billboards, overhead gantry)
+	var skyline_group := Node3D.new()
+	skyline_group.name = "AvenueSkylineGroup"
+	seg.add_child(skyline_group)
+	_add_mesh(skyline_group, _meshes["avenue"], _materials["asphalt"], Vector3(0.0, AVENUE_Y - 0.2, 0.0))
+	for side in [-1.0, 1.0]:
+		_add_mesh(skyline_group, _meshes["sidewalk"], _materials["concrete_deck"], Vector3(side * 24.5, AVENUE_Y + 0.12, 0.0))
+	_add_mesh(skyline_group, _meshes["segment_road_dashes"], null, Vector3.ZERO)
 	if idx % 3 == 1:
 		var gantry := _build_railway_gantry(idx, seg)
 		gantry.position = Vector3(0.0, 0.0, -6.0)
-		seg.add_child(gantry)
+		skyline_group.add_child(gantry)
+	_populate_skyline(skyline_group, idx)
 
-	# 6. Flanking architectural skyscrapers (cached shared ArrayMeshes + anchored billboards)
-	_populate_skyline(seg, idx)
+	# 4. Biome 2: Subway Tunnel (dark concrete vault + rhythmic ceiling LEDs)
+	var tunnel_group := Node3D.new()
+	tunnel_group.name = "SubwayTunnelGroup"
+	tunnel_group.visible = false
+	seg.add_child(tunnel_group)
+	var tunnel_mi := _add_mesh(tunnel_group, _meshes["tunnel_vault"], null, Vector3.ZERO)
+	tunnel_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
+	# 5. Biome 3: Elevated Cable-Stayed Bridge (open panoramic sky + metallic railings + towers/cables)
+	var bridge_group := Node3D.new()
+	bridge_group.name = "ElevatedBridgeGroup"
+	bridge_group.visible = false
+	seg.add_child(bridge_group)
+	_add_mesh(bridge_group, _meshes["bridge_railing"], null, Vector3.ZERO)
+	if idx % 2 == 0:
+		_add_mesh(bridge_group, _meshes["bridge_pylon"], null, Vector3.ZERO)
+
+	_segment_meta[seg] = {
+		"biome": BiomeType.GOLDEN_AVENUE,
+		"parapet": parapet_group,
+		"skyline": skyline_group,
+		"tunnel": tunnel_group,
+		"bridge": bridge_group,
+	}
 	return seg
+
+
+func _apply_segment_biome(seg: Node3D, biome_id: int) -> void:
+	if not _segment_meta.has(seg):
+		return
+	var meta: Dictionary = _segment_meta[seg]
+	meta["biome"] = biome_id
+	(meta["skyline"] as Node3D).visible = (biome_id == BiomeType.GOLDEN_AVENUE)
+	(meta["tunnel"] as Node3D).visible = (biome_id == BiomeType.SUBWAY_TUNNEL)
+	(meta["bridge"] as Node3D).visible = (biome_id == BiomeType.ELEVATED_BRIDGE)
+	(meta["parapet"] as Node3D).visible = (biome_id != BiomeType.ELEVATED_BRIDGE)
+
+
+func _apply_biome_environment(biome_id: int, blend: float) -> void:
+	var t: float = clampf(blend, 0.0, 1.0)
+
+	# Target lighting & atmosphere presets per biome (strictly Vulkan Mobile, no SSR/SSAO/SSIL/SDFGI)
+	var sun_col := Color(1.0, 0.847, 0.659, 1.0)
+	var sun_energy: float = 2.85
+	var amb_energy: float = 0.36
+	var sky_top := Color(0.082, 0.294, 0.722, 1.0)
+	var sky_hor := Color(0.961, 0.745, 0.510, 1.0)
+	var fog_col := Color(0.70, 0.82, 0.96, 1.0)
+	var fog_dens: float = 0.42
+	var fog_begin: float = 110.0
+	var fog_end: float = 300.0
+	var deck_puddle: float = 0.23
+
+	if biome_id == BiomeType.SUBWAY_TUNNEL:
+		sun_col = Color(0.55, 0.64, 0.78, 1.0)
+		sun_energy = 0.52
+		amb_energy = 0.16
+		sky_top = Color(0.03, 0.04, 0.07, 1.0)
+		sky_hor = Color(0.08, 0.10, 0.14, 1.0)
+		fog_col = Color(0.06, 0.08, 0.12, 1.0)
+		fog_dens = 0.72
+		fog_begin = 28.0
+		fog_end = 155.0
+		deck_puddle = 0.38
+	elif biome_id == BiomeType.ELEVATED_BRIDGE:
+		sun_col = Color(1.0, 0.71, 0.42, 1.0)
+		sun_energy = 3.25
+		amb_energy = 0.44
+		sky_top = Color(0.11, 0.22, 0.56, 1.0)
+		sky_hor = Color(1.0, 0.54, 0.28, 1.0)
+		fog_col = Color(0.96, 0.63, 0.42, 1.0)
+		fog_dens = 0.30
+		fog_begin = 135.0
+		fog_end = 360.0
+		deck_puddle = 0.20
+
+	if _sun_light != null:
+		_sun_light.light_color = _sun_light.light_color.lerp(sun_col, t)
+		_sun_light.light_energy = lerpf(_sun_light.light_energy, sun_energy, t)
+
+	if _world_env != null and _world_env.environment != null:
+		var env: Environment = _world_env.environment
+		env.ambient_light_energy = lerpf(env.ambient_light_energy, amb_energy, t)
+		env.fog_light_color = env.fog_light_color.lerp(fog_col, t)
+		env.fog_density = lerpf(env.fog_density, fog_dens, t)
+		env.fog_depth_begin = lerpf(env.fog_depth_begin, fog_begin, t)
+		env.fog_depth_end = lerpf(env.fog_depth_end, fog_end, t)
+		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+			var psky := env.sky.sky_material as ProceduralSkyMaterial
+			psky.sky_top_color = psky.sky_top_color.lerp(sky_top, t)
+			psky.sky_horizon_color = psky.sky_horizon_color.lerp(sky_hor, t)
+
+	if _materials.has("viaduct_wet_deck") and _materials["viaduct_wet_deck"] is ShaderMaterial:
+		var deck_sh := _materials["viaduct_wet_deck"] as ShaderMaterial
+		var cur_puddle: float = float(deck_sh.get_shader_parameter("puddle_amount"))
+		deck_sh.set_shader_parameter("puddle_amount", lerpf(cur_puddle, deck_puddle, t))
+
 
 
 func _add_strut(
@@ -1090,35 +1454,134 @@ func _create_urban_billboard(
 	return board
 
 
-func _build_showcase_trains() -> void:
-	# Carefully composed hero showcase placement:
-	# - Left lane (-1): approaching metallic PBR train with glowing HDR headlights & reflective windshield
-	# - Right lane (+1): parked 2-car train with inclined boarding ramp right near spawn to test roof running
-	# - Center lane (0): clear sightline ahead, then 2-car ramp train further down the track
-	_initial_train_layouts = [
-		{"lane": -1, "z": -34.0, "cars": 2, "ramp": false, "extra_speed": 6.5},
-		{"lane": 1, "z": -24.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": 0, "z": -72.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": -1, "z": -116.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": 1, "z": -144.0, "cars": 1, "ramp": false, "extra_speed": 8.0},
-		{"lane": 0, "z": -186.0, "cars": 2, "ramp": true, "extra_speed": 0.0},
-		{"lane": -1, "z": -224.0, "cars": 2, "ramp": false, "extra_speed": 5.5},
+func _init_train_pool() -> void:
+	# Pool of 12 reusable train consists (zero runtime allocation):
+	# 4x 1-car solid, 4x 2-car solid (parked or oncoming moving), 4x 2-car with boarding ramp
+	var pool_specs: Array[Dictionary] = [
+		{"cars": 1, "ramp": false},
+		{"cars": 1, "ramp": false},
+		{"cars": 1, "ramp": false},
+		{"cars": 1, "ramp": false},
+		{"cars": 2, "ramp": false},
+		{"cars": 2, "ramp": false},
+		{"cars": 2, "ramp": false},
+		{"cars": 2, "ramp": false},
+		{"cars": 2, "ramp": true},
+		{"cars": 2, "ramp": true},
+		{"cars": 2, "ramp": true},
+		{"cars": 2, "ramp": true},
 	]
 
-	for i in range(_initial_train_layouts.size()):
-		var cfg: Dictionary = _initial_train_layouts[i]
-		var cars: int = cfg["cars"]
-		var has_ramp: bool = cfg["ramp"]
+	for i in range(pool_specs.size()):
+		var cfg: Dictionary = pool_specs[i]
+		var cars: int = int(cfg["cars"])
+		var has_ramp: bool = bool(cfg["ramp"])
+		var body_len: float = float(cars) * TRAIN_CAR_LENGTH + float(cars - 1) * 0.6
 		var train_node := _build_train_consist(cars, has_ramp, i)
 		train_node.name = "Train_%d" % i
-		train_node.position = Vector3(float(cfg["lane"]) * LANE_WIDTH, 0.0, cfg["z"])
+		train_node.visible = false
+		train_node.position = Vector3(0.0, 0.0, 400.0)
+
+		var warning_fx: Node3D = null
+		if not has_ramp:
+			warning_fx = _build_moving_train_warning_fx(body_len)
+			warning_fx.visible = false
+			train_node.add_child(warning_fx)
+
+		var front_lbl: Label3D = _find_train_front_label(train_node)
+		var default_title: String = front_lbl.text if front_lbl != null else "EXPRESO LOS KAKA'S"
+
 		_train_container.add_child(train_node)
 		_trains.append({
 			"node": train_node,
-			"body_length": float(cars) * TRAIN_CAR_LENGTH + float(cars - 1) * 0.6,
+			"cars": cars,
+			"body_length": body_len,
 			"has_ramp": has_ramp,
-			"extra_speed": float(cfg["extra_speed"]),
+			"lane": 0,
+			"active": false,
+			"is_moving": false,
+			"extra_speed": 0.0,
+			"near_miss_awarded": false,
+			"warning_fx": warning_fx,
+			"front_label": front_lbl,
+			"default_title": default_title,
 		})
+
+
+func _build_moving_train_warning_fx(body_len: float) -> Node3D:
+	var fx := Node3D.new()
+	fx.name = "MovingWarningFX"
+	var front_z: float = body_len * 0.5
+
+	# Enlarged high-intensity LED headlight beams on front cab so oncoming trains stand out instantly
+	for hx in [-0.74, 0.74]:
+		var flare := _add_mesh(
+			fx,
+			_box(Vector3(0.46, 0.22, 0.14)),
+			_materials["headlight_moving_hdr"],
+			Vector3(hx, 1.07, front_z + 0.64)
+		)
+		flare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# Subtle pulsing amber rail warning strips projecting ahead on the steel rails
+	for rx in [-0.72, 0.72]:
+		var rail_glow := _add_mesh(
+			fx,
+			_box(Vector3(0.18, 0.04, 13.5)),
+			_materials["rail_warning_hdr"],
+			Vector3(rx, 0.15, front_z + 7.5)
+		)
+		rail_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# Leading cross-bar flash ahead of cowcatcher
+	var lead_bar := _add_mesh(
+		fx,
+		_box(Vector3(1.68, 0.04, 0.36)),
+		_materials["rail_warning_hdr"],
+		Vector3(0.0, 0.15, front_z + 13.8)
+	)
+	lead_bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return fx
+
+
+func _find_train_front_label(node: Node) -> Label3D:
+	if node is Label3D and node.name == "TrainFrontDestination":
+		return node as Label3D
+	for child in node.get_children():
+		var found: Label3D = _find_train_front_label(child)
+		if found != null:
+			return found
+	return null
+
+
+func _deactivate_train(entry: Dictionary) -> void:
+	entry["active"] = false
+	entry["is_moving"] = false
+	entry["extra_speed"] = 0.0
+	entry["near_miss_awarded"] = false
+	var node: Node3D = entry["node"]
+	node.visible = false
+	node.position = Vector3(0.0, 0.0, 400.0)
+	var fx: Node3D = entry.get("warning_fx", null)
+	if fx != null:
+		fx.visible = false
+
+
+func _activate_train(entry: Dictionary, lane: int, center_z: float, is_moving: bool, extra_speed: float) -> void:
+	var node: Node3D = entry["node"]
+	entry["active"] = true
+	entry["lane"] = lane
+	entry["is_moving"] = is_moving
+	entry["extra_speed"] = extra_speed if is_moving else 0.0
+	entry["near_miss_awarded"] = false
+	node.position = Vector3(float(lane) * LANE_WIDTH, 0.0, center_z)
+	node.visible = true
+	var fx: Node3D = entry.get("warning_fx", null)
+	if fx != null:
+		fx.visible = is_moving
+	var front_lbl: Label3D = entry.get("front_label", null)
+	if front_lbl != null:
+		front_lbl.text = "¡EXPRESO! >>>" if is_moving else String(entry.get("default_title", "EXPRESO LOS KAKA'S"))
 
 
 func _build_train_consist(car_count: int, with_ramp: bool, variant_idx: int = 0) -> Node3D:
@@ -1206,7 +1669,7 @@ func _build_train_car(
 
 
 # ==============================================================================
-# REALISTIC RAILWAY BARRIERS (LOW = JUMP OVER ~1.05 m, HIGH = ROLL UNDER ~1.22 m)
+# REALISTIC RAILWAY BARRIERS & RANDOMIZED ADRENALINE PATTERN GENERATOR
 # ==============================================================================
 
 func _init_barrier_pool() -> void:
@@ -1215,6 +1678,7 @@ func _init_barrier_pool() -> void:
 		var node: Node3D = _build_low_barrier_node() if (b_type == BarrierType.LOW) else _build_high_barrier_node()
 		node.name = "Barrier_%d_%s" % [i, "Low" if b_type == BarrierType.LOW else "High"]
 		node.visible = false
+		node.position = Vector3(0.0, 0.0, 400.0)
 		_barrier_container.add_child(node)
 		_barriers.append({
 			"node": node,
@@ -1222,8 +1686,8 @@ func _init_barrier_pool() -> void:
 			"lane": 0,
 			"active": false,
 			"broken": false,
+			"near_miss_awarded": false,
 		})
-	_populate_barriers_to_horizon()
 
 
 func _build_low_barrier_node() -> Node3D:
@@ -1285,49 +1749,203 @@ func _build_high_barrier_node() -> Node3D:
 	return root
 
 
-func _populate_barriers_to_horizon() -> void:
+func _shuffled_lanes() -> Array[int]:
+	var lanes: Array[int] = [-1, 0, 1]
+	for i in range(lanes.size() - 1, 0, -1):
+		var j: int = _rng.randi_range(0, i)
+		var tmp: int = lanes[i]
+		lanes[i] = lanes[j]
+		lanes[j] = tmp
+	return lanes
+
+
+func _get_moving_train_probability() -> float:
+	# Progresses smoothly from 25% at start up to 50% after 600 m
+	return lerpf(0.25, 0.50, clampf(_distance_traveled / 600.0, 0.0, 1.0))
+
+
+func _populate_world_to_horizon() -> void:
 	var safety: int = 0
-	while _next_barrier_z > -228.0 and safety < 6:
-		_spawn_one_barrier(_next_barrier_z)
-		var gap: float = BARRIER_GAPS_M[_barrier_spawn_idx % BARRIER_GAPS_M.size()]
-		_next_barrier_z -= gap
+	while _next_pattern_z > -245.0 and safety < 8:
+		var span: float = _spawn_random_adrenaline_pattern(_next_pattern_z)
+		_next_pattern_z -= span
 		safety += 1
 
 
-func _spawn_one_barrier(target_z: float) -> void:
-	var desired_type: int = BarrierType.LOW if (_barrier_spawn_idx % 2 == 0) else BarrierType.HIGH
+func _spawn_random_adrenaline_pattern(start_z: float) -> float:
+	# Choose from 5 high-adrenaline patterns (never repeating the exact same pattern back-to-back)
+	var pattern_id: int = _rng.randi_range(0, 4)
+	if pattern_id == _last_pattern_id:
+		pattern_id = (pattern_id + _rng.randi_range(1, 4)) % 5
+	_last_pattern_id = pattern_id
+
+	var lanes: Array[int] = _shuffled_lanes()
+	var moving_prob: float = _get_moving_train_probability()
+	var gap_after: float = _rng.randf_range(16.0, 24.0)
+
+	match pattern_id:
+		0:
+			# PATTERN 0: Rapid Barrier Slalom (3 staggered barriers forcing brisk weaves / jumps)
+			var step_z: float = _rng.randf_range(16.5, 20.5)
+			var cur_lane_idx: int = _rng.randi_range(0, 2)
+			for k in range(3):
+				var b_lane: int = lanes[(cur_lane_idx + k) % 3]
+				var b_type: int = BarrierType.LOW if (_rng.randf() < 0.55) else BarrierType.HIGH
+				_try_spawn_barrier(b_lane, start_z - float(k) * step_z, b_type)
+			# Optional flanking oncoming or parked train on an outer lane if clear
+			var side_lane: int = -1 if _rng.randf() < 0.5 else 1
+			if _rng.randf() < 0.65:
+				var want_mov: bool = _rng.randf() < moving_prob
+				_try_spawn_train(side_lane, start_z - step_z * 1.4, false, want_mov, false)
+			return step_z * 2.6 + gap_after
+
+		1:
+			# PATTERN 1: Jump -> Roll Adrenaline Combo + flanking train
+			var combo_lane: int = lanes[0]
+			var train_lane: int = lanes[1]
+			var free_lane: int = lanes[2]
+			var spacing: float = _rng.randf_range(16.0, 19.5)
+			_try_spawn_barrier(combo_lane, start_z, BarrierType.LOW)
+			_try_spawn_barrier(combo_lane, start_z - spacing, BarrierType.HIGH)
+			var want_mov: bool = _rng.randf() < moving_prob
+			_try_spawn_train(train_lane, start_z - spacing * 0.7 - 12.0, not want_mov and _rng.randf() < 0.45, want_mov, true)
+			if _rng.randf() < 0.55:
+				_try_spawn_barrier(free_lane, start_z - spacing * 0.5, BarrierType.LOW)
+			return spacing + 28.0 + gap_after
+
+		2:
+			# PATTERN 2: Chained Rooftop Ramps (climb train 1 -> leap onto train 2 roof!)
+			var ramp_lane: int = lanes[0]
+			var chain_lane: int = ramp_lane if (_rng.randf() < 0.5) else (0 if ramp_lane != 0 else (-1 if _rng.randf() < 0.5 else 1))
+			var alt_lane: int = -1
+			for l in [-1, 0, 1]:
+				if l != ramp_lane and l != chain_lane:
+					alt_lane = l
+					break
+			if alt_lane == -1:
+				alt_lane = lanes[1]
+
+			var t1: Dictionary = _try_spawn_train(ramp_lane, start_z - 22.0, true, false, true)
+			var t1_len: float = float(t1.get("body_length", 30.6))
+			# Second train positioned right behind for roof-to-roof jumps
+			var t2_z: float = start_z - 22.0 - t1_len - _rng.randf_range(10.0, 14.0)
+			_try_spawn_train(chain_lane, t2_z, _rng.randf() < 0.4, false, true)
+			# Add tension on open ground lane with moving express or barrier
+			if _rng.randf() < moving_prob + 0.15:
+				_try_spawn_train(alt_lane, start_z - 36.0, false, true, false)
+			else:
+				_try_spawn_barrier(alt_lane, start_z - 14.0, BarrierType.HIGH)
+				_try_spawn_barrier(alt_lane, start_z - 38.0, BarrierType.LOW)
+			return t1_len + 46.0 + gap_after
+
+		3:
+			# PATTERN 3: Narrow Corridor (2 flanking trains leaving 1 tight playable alley with barrier)
+			var alley_lane: int = lanes[0]
+			var wall_a: int = lanes[1]
+			var wall_b: int = lanes[2]
+			var mov_a: bool = _rng.randf() < moving_prob
+			_try_spawn_train(wall_a, start_z - 18.0, not mov_a and _rng.randf() < 0.5, mov_a, true)
+			_try_spawn_train(wall_b, start_z - 24.0, _rng.randf() < 0.4, false, _rng.randf() < 0.5)
+			var alley_type: int = BarrierType.LOW if (_rng.randf() < 0.5) else BarrierType.HIGH
+			_try_spawn_barrier(alley_lane, start_z - 12.0, alley_type)
+			if _rng.randf() < 0.65:
+				_try_spawn_barrier(alley_lane, start_z - 31.0, BarrierType.HIGH if alley_type == BarrierType.LOW else BarrierType.LOW)
+			return 44.0 + gap_after
+
+		_:
+			# PATTERN 4: Oncoming Express Ambush (guaranteed oncoming moving train + escape lane!)
+			var express_lane: int = lanes[0]
+			var second_lane: int = lanes[1]
+			var safe_lane: int = lanes[2]
+			_try_spawn_train(express_lane, start_z - 28.0, false, true, _rng.randf() < 0.5)
+			# At higher distances, chance of a second staggered oncoming express (always leaving safe_lane clear!)
+			if _rng.randf() < moving_prob:
+				_try_spawn_train(second_lane, start_z - 54.0, false, true, false)
+			else:
+				_try_spawn_train(second_lane, start_z - 20.0, true, false, true)
+			if _rng.randf() < 0.60:
+				var safe_type: int = BarrierType.LOW if (_rng.randf() < 0.5) else BarrierType.HIGH
+				_try_spawn_barrier(safe_lane, start_z - 16.0, safe_type)
+			return 52.0 + gap_after
+
+
+func _try_spawn_train(
+	lane: int,
+	center_z: float,
+	want_ramp: bool,
+	want_moving: bool,
+	prefer_two_car: bool
+) -> Dictionary:
+	var actual_ramp: bool = want_ramp and not want_moving
+	var chosen: Dictionary = {}
+	var fallback: Dictionary = {}
+
+	for entry in _trains:
+		if bool(entry["active"]):
+			continue
+		if bool(entry["has_ramp"]) != actual_ramp:
+			continue
+		if fallback.is_empty():
+			fallback = entry
+		var is_two: bool = int(entry["cars"]) >= 2
+		if is_two == prefer_two_car:
+			chosen = entry
+			break
+	if chosen.is_empty():
+		chosen = fallback
+	if chosen.is_empty():
+		return {}
+
+	var half_len: float = float(chosen["body_length"]) * 0.5
+	var check_margin: float = 20.0 if want_moving else 11.0
+	if not _is_lane_clear_of_trains(lane, center_z, half_len + check_margin):
+		return {}
+
+	# Never block all 3 lanes simultaneously with solid non-ramp trains at overlapping Z!
+	if not actual_ramp:
+		var blocked_other_lanes: int = 0
+		for other_l in [-1, 0, 1]:
+			if other_l == lane:
+				continue
+			if not _is_lane_clear_of_trains(other_l, center_z, half_len + 8.0):
+				blocked_other_lanes += 1
+		if blocked_other_lanes >= 2:
+			return {}
+
+	var extra_spd: float = _rng.randf_range(14.0, 22.0) if want_moving else 0.0
+	_activate_train(chosen, lane, center_z, want_moving, extra_spd)
+	return chosen
+
+
+func _try_spawn_barrier(lane: int, target_z: float, desired_type: int) -> bool:
+	if not _is_lane_clear_of_trains(lane, target_z, 9.0):
+		return false
+	if not is_lane_clear_of_barriers(lane, target_z, 10.0):
+		return false
+
 	var free_slot: Dictionary = {}
 	for b in _barriers:
 		if not bool(b["active"]) and int(b["type"]) == desired_type:
 			free_slot = b
 			break
 	if free_slot.is_empty():
-		return
-
-	# Find all lanes clear of trains at target_z; only spawn if at least 2 lanes are clear
-	# (guaranteeing there is ALWAYS a clear lane or jump/roll action viable!)
-	var clear_lanes: Array[int] = []
-	for lane in [-1, 0, 1]:
-		if _is_lane_clear_of_trains(lane, target_z, 8.5):
-			clear_lanes.append(lane)
-	if clear_lanes.is_empty():
-		_barrier_spawn_idx += 1
-		return
-
-	var chosen_lane: int = clear_lanes[_barrier_spawn_idx % clear_lanes.size()]
-	_barrier_spawn_idx += 1
+		return false
 
 	var b_node: Node3D = free_slot["node"]
-	free_slot["lane"] = chosen_lane
+	free_slot["lane"] = lane
 	free_slot["active"] = true
 	free_slot["broken"] = false
-	b_node.position = Vector3(float(chosen_lane) * LANE_WIDTH, 0.0, target_z)
+	free_slot["near_miss_awarded"] = false
+	b_node.position = Vector3(float(lane) * LANE_WIDTH, 0.0, target_z)
 	b_node.visible = true
+	return true
 
 
 func _is_lane_clear_of_trains(lane_idx: int, target_z: float, margin: float) -> bool:
 	var lane_x: float = float(lane_idx) * LANE_WIDTH
 	for entry in _trains:
+		if not bool(entry["active"]):
+			continue
 		var node: Node3D = entry["node"]
 		if absf(node.position.x - lane_x) > 1.4:
 			continue

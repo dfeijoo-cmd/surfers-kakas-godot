@@ -55,6 +55,66 @@ class GradeSevenSheetDrawer extends Control:
 		draw_arc(center + Vector2(1.8, -1.2), 30.0, 0.28, TAU - 0.14, 32, Color(0.90, 0.07, 0.09, 0.58), 2.5, true)
 
 
+## Lightweight CanvasLayer overlay rendering pulsing golden Fiebre Kaka's x2 border
+## and perimeter arcade speed lines (strictly around edges, never blocking the center).
+class FeverEffectsOverlay extends Control:
+	var fever_active: bool = false
+	var speed_intensity: float = 0.0
+	var _phase: float = 0.0
+
+	func _process(delta: float) -> void:
+		if not visible:
+			return
+		if not fever_active and speed_intensity <= 0.02:
+			return
+		_phase += delta
+		queue_redraw()
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		if w < 10.0 or h < 10.0:
+			return
+
+		# 1. Pulsing golden screen border during Fiebre Kaka's x2
+		if fever_active:
+			var pulse: float = 0.65 + 0.35 * sin(_phase * 9.5)
+			var outer_col := Color(1.0, 0.82, 0.14, 0.78 * pulse)
+			var inner_col := Color(1.0, 0.74, 0.08, 0.26 * pulse)
+			var t_out: float = 12.0 + 4.0 * pulse
+			var t_in: float = 28.0 + 8.0 * pulse
+			# Outer crisp golden frame
+			draw_rect(Rect2(0.0, 0.0, w, t_out), outer_col, true)
+			draw_rect(Rect2(0.0, h - t_out, w, t_out), outer_col, true)
+			draw_rect(Rect2(0.0, t_out, t_out, h - t_out * 2.0), outer_col, true)
+			draw_rect(Rect2(w - t_out, t_out, t_out, h - t_out * 2.0), outer_col, true)
+			# Soft inner golden rim glow
+			draw_rect(Rect2(t_out, t_out, w - t_out * 2.0, t_in), inner_col, true)
+			draw_rect(Rect2(t_out, h - t_out - t_in, w - t_out * 2.0, t_in), inner_col, true)
+			draw_rect(Rect2(t_out, t_out + t_in, t_in, h - (t_out + t_in) * 2.0), inner_col, true)
+			draw_rect(Rect2(w - t_out - t_in, t_out + t_in, t_in, h - (t_out + t_in) * 2.0), inner_col, true)
+
+		# 2. Arcade radial edge speed lines around outer perimeter only
+		var line_strength: float = maxf(speed_intensity, 0.92 if fever_active else 0.0)
+		if line_strength > 0.02:
+			var center := Vector2(w * 0.5, h * 0.46)
+			var rx: float = w * 0.56
+			var ry: float = h * 0.54
+			var line_count: int = 24
+			for i in range(line_count):
+				var angle: float = (float(i) / float(line_count)) * TAU + sin(float(i) * 1.7) * 0.06
+				var dir := Vector2(cos(angle), sin(angle))
+				var cycle: float = fposmod(_phase * (3.6 if fever_active else 2.4) + float(i) * 0.37, 1.0)
+				# Start well outside the center (>= 72% radius) so visibility of tracks & obstacles is 100% clear
+				var r0: float = lerpf(0.72, 0.88, cycle)
+				var r1: float = minf(1.16, r0 + (0.24 if fever_active else 0.16))
+				var p0 := center + Vector2(dir.x * rx * r0, dir.y * ry * r0)
+				var p1 := center + Vector2(dir.x * rx * r1, dir.y * ry * r1)
+				var alpha: float = sin(cycle * PI) * line_strength * (0.62 if fever_active else 0.32)
+				var lcol: Color = Color(1.0, 0.88, 0.32, alpha) if fever_active else Color(0.95, 0.98, 1.0, alpha)
+				draw_line(p0, p1, lcol, 4.2 if fever_active else 2.6, true)
+
+
 var _selected_char_idx: int = 0
 var _best_score: int = 0
 var _best_distance: int = 0
@@ -65,6 +125,7 @@ var _menu_root: Control
 var _hud_root: Control
 var _pause_root: Control
 var _gameover_root: Control
+var _fever_overlay: FeverEffectsOverlay
 
 # Menu controls
 var _menu_record_label: Label
@@ -83,6 +144,23 @@ var _powerup_label: Label
 var _powerup_bar: ProgressBar
 var _powerup_fill_style: StyleBoxFlat
 var _powerup_panel_style: StyleBoxFlat
+
+# Adrenaline HUD controls (Fever x2, Biome Banner, Near-Miss, Sky Phrases)
+var _fever_panel: PanelContainer
+var _fever_panel_style: StyleBoxFlat
+var _fever_label: Label
+var _fever_bar: ProgressBar
+var _fever_fill_style: StyleBoxFlat
+var _biome_panel: PanelContainer
+var _biome_panel_style: StyleBoxFlat
+var _biome_label: Label
+var _biome_tween: Tween
+var _near_miss_panel: PanelContainer
+var _near_miss_label: Label
+var _near_miss_tween: Tween
+var _sky_phrase_label: Label
+var _sky_phrase_tween: Tween
+var _sky_rng := RandomNumberGenerator.new()
 
 # Game Over controls
 var _go_quote_label: Label
@@ -106,6 +184,7 @@ var _callout_tween: Tween
 
 
 func _ready() -> void:
+	_sky_rng.randomize()
 	_ensure_save_loaded()
 
 	# Hide legacy static TopBar from scenes/Main.tscn if present so GameUI owns the HUD cleanly
@@ -193,8 +272,13 @@ func show_menu() -> void:
 	_hud_root.visible = false
 	_pause_root.visible = false
 	_gameover_root.visible = false
+	if _fever_overlay != null:
+		_fever_overlay.fever_active = false
+		_fever_overlay.speed_intensity = 0.0
+		_fever_overlay.visible = false
 	hide_grade_seven_card()
 	_hide_callout()
+	_hide_adrenaline_popups()
 	_refresh_record_labels()
 	_refresh_menu_character_card()
 
@@ -206,6 +290,8 @@ func show_playing() -> void:
 	_hud_root.visible = true
 	_pause_root.visible = false
 	_gameover_root.visible = false
+	if _fever_overlay != null:
+		_fever_overlay.visible = true
 
 
 func show_pause() -> void:
@@ -224,8 +310,13 @@ func show_game_over(score: int, distance_m: int, is_new_record: bool, crash_call
 	_hud_root.visible = false
 	_pause_root.visible = false
 	_gameover_root.visible = true
+	if _fever_overlay != null:
+		_fever_overlay.fever_active = false
+		_fever_overlay.speed_intensity = 0.0
+		_fever_overlay.visible = false
 	hide_grade_seven_card()
 	_hide_callout()
+	_hide_adrenaline_popups()
 
 	var quote: String = crash_callout.strip_edges()
 	if quote == "" or quote.to_upper().contains("WASHED"):
@@ -270,6 +361,176 @@ func update_hud(
 		_powerup_panel_style.border_color = powerup_color
 	else:
 		_powerup_panel.visible = false
+
+
+## Updates the Fiebre Kaka's x2 meter, pulsing golden border, and edge speed lines.
+func update_fever_hud(
+	fever_active: bool,
+	fever_ratio: float,
+	streak_count: int,
+	streak_target: int,
+	speed_intensity: float
+) -> void:
+	if _fever_overlay != null:
+		var was_drawing: bool = _fever_overlay.fever_active or _fever_overlay.speed_intensity > 0.02
+		_fever_overlay.fever_active = fever_active
+		_fever_overlay.speed_intensity = clampf(speed_intensity, 0.0, 1.0)
+		if was_drawing and not fever_active and speed_intensity <= 0.02:
+			_fever_overlay.queue_redraw()
+
+	if _fever_panel == null:
+		return
+	if fever_active:
+		_fever_panel.visible = true
+		_fever_label.text = "FIEBRE KAKA'S x2"
+		_fever_label.add_theme_color_override("font_color", Color("#FEF08A"))
+		_fever_bar.value = clampf(fever_ratio * 100.0, 0.0, 100.0)
+		_fever_fill_style.bg_color = Color("#F5C542")
+		_fever_panel_style.border_color = Color("#FDE047")
+	elif streak_count > 0:
+		_fever_panel.visible = true
+		_fever_label.text = "FIEBRE %d/%d" % [mini(streak_count, streak_target), maxi(streak_target, 1)]
+		_fever_label.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 0.95))
+		_fever_bar.value = clampf((float(streak_count) / float(maxi(streak_target, 1))) * 100.0, 0.0, 100.0)
+		_fever_fill_style.bg_color = Color("#38BDF8")
+		_fever_panel_style.border_color = Color("#38BDF8")
+	else:
+		_fever_panel.visible = false
+
+
+## Briefly announces a dynamic biome shift in the upper HUD ("TÚNEL METRO", "PUENTE ELEVADO", "AVENIDA CENTRAL").
+func show_biome_banner(biome_name: String, accent_color: Color = Color("#F5C542")) -> void:
+	if _biome_panel == null or _biome_label == null:
+		return
+	if _biome_tween != null and _biome_tween.is_valid():
+		_biome_tween.kill()
+
+	_biome_label.text = biome_name
+	_biome_label.add_theme_color_override("font_color", accent_color.lightened(0.32))
+	_biome_panel_style.border_color = accent_color
+	_biome_panel.reset_size()
+
+	var vp_size: Vector2 = _get_viewport_size()
+	var safe_top: float = _get_safe_top_px()
+	var p_size: Vector2 = _biome_panel.get_combined_minimum_size()
+	_biome_panel.size = p_size
+	_biome_panel.pivot_offset = p_size * 0.5
+	var target_y: float = safe_top + 126.0
+	_biome_panel.position = Vector2((vp_size.x - p_size.x) * 0.5, target_y - 26.0)
+	_biome_panel.scale = Vector2(0.82, 0.82)
+	_biome_panel.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_biome_panel.visible = true
+
+	_biome_tween = create_tween()
+	_biome_tween.set_parallel(true)
+	_biome_tween.tween_property(_biome_panel, "position:y", target_y, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_biome_tween.tween_property(_biome_panel, "scale", Vector2(1.0, 1.0), 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_biome_tween.tween_property(_biome_panel, "modulate:a", 1.0, 0.16).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_biome_tween.chain().tween_interval(1.75)
+	_biome_tween.chain().set_parallel(true)
+	_biome_tween.tween_property(_biome_panel, "position:y", target_y - 22.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_biome_tween.tween_property(_biome_panel, "modulate:a", 0.0, 0.28).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_biome_tween.chain().tween_callback(func() -> void:
+		_biome_panel.visible = false
+	)
+
+
+## Shows the animated Near-Miss bonus popup ("¡POR POCO! +25").
+func show_near_miss_popup(text: String = "¡POR POCO! +25") -> void:
+	if _near_miss_panel == null or _near_miss_label == null:
+		return
+	if _near_miss_tween != null and _near_miss_tween.is_valid():
+		_near_miss_tween.kill()
+
+	_near_miss_label.text = text
+	_near_miss_panel.reset_size()
+	var vp_size: Vector2 = _get_viewport_size()
+	var p_size: Vector2 = _near_miss_panel.get_combined_minimum_size()
+	_near_miss_panel.size = p_size
+	_near_miss_panel.pivot_offset = p_size * 0.5
+	var base_y: float = vp_size.y * 0.30
+	_near_miss_panel.position = Vector2((vp_size.x - p_size.x) * 0.5, base_y + 18.0)
+	_near_miss_panel.rotation_degrees = _sky_rng.randf_range(-4.5, 4.5)
+	_near_miss_panel.scale = Vector2(0.45, 0.45)
+	_near_miss_panel.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	_near_miss_panel.visible = true
+
+	_near_miss_tween = create_tween()
+	_near_miss_tween.set_parallel(true)
+	_near_miss_tween.tween_property(_near_miss_panel, "scale", Vector2(1.14, 1.14), 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_near_miss_tween.tween_property(_near_miss_panel, "position:y", base_y, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_near_miss_tween.chain().tween_property(_near_miss_panel, "scale", Vector2(1.0, 1.0), 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_near_miss_tween.chain().tween_interval(0.55)
+	_near_miss_tween.chain().set_parallel(true)
+	_near_miss_tween.tween_property(_near_miss_panel, "position:y", base_y - 42.0, 0.26).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_near_miss_tween.tween_property(_near_miss_panel, "modulate:a", 0.0, 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_near_miss_tween.chain().tween_callback(func() -> void:
+		_near_miss_panel.visible = false
+	)
+
+
+## Launches an animated bouncy, tilted Los Kaka's phrase high in the upper sky zone.
+func show_sky_phrase(phrase: String, accent_color: Color = Color("#FDE047")) -> void:
+	if _sky_phrase_label == null or _exam_burst_active:
+		return
+	if _sky_phrase_tween != null and _sky_phrase_tween.is_valid():
+		_sky_phrase_tween.kill()
+
+	_sky_phrase_label.text = phrase
+	_sky_phrase_label.add_theme_color_override("font_color", accent_color)
+	_sky_phrase_label.reset_size()
+
+	var vp_size: Vector2 = _get_viewport_size()
+	var safe_top: float = _get_safe_top_px()
+	var lbl_size: Vector2 = _sky_phrase_label.get_combined_minimum_size()
+	lbl_size.x = minf(lbl_size.x + 24.0, vp_size.x - 64.0)
+	_sky_phrase_label.size = lbl_size
+	_sky_phrase_label.pivot_offset = lbl_size * 0.5
+
+	var x_jitter: float = _sky_rng.randf_range(-56.0, 56.0)
+	var base_x: float = clampf((vp_size.x - lbl_size.x) * 0.5 + x_jitter, 32.0, vp_size.x - lbl_size.x - 32.0)
+	var base_y: float = safe_top + _sky_rng.randf_range(168.0, 215.0)
+	var tilt: float = _sky_rng.randf_range(-7.5, 7.5)
+	if absf(tilt) < 2.2:
+		tilt = 4.5 if tilt >= 0.0 else -4.5
+
+	_sky_phrase_label.position = Vector2(base_x, base_y + 24.0)
+	_sky_phrase_label.rotation_degrees = tilt * 1.4
+	_sky_phrase_label.scale = Vector2(0.32, 0.32)
+	_sky_phrase_label.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_sky_phrase_label.visible = true
+
+	_sky_phrase_tween = create_tween()
+	_sky_phrase_tween.set_parallel(true)
+	_sky_phrase_tween.tween_property(_sky_phrase_label, "scale", Vector2(1.12, 1.12), 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_sky_phrase_tween.tween_property(_sky_phrase_label, "position:y", base_y, 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_sky_phrase_tween.tween_property(_sky_phrase_label, "rotation_degrees", tilt, 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_sky_phrase_tween.tween_property(_sky_phrase_label, "modulate:a", 1.0, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_sky_phrase_tween.chain().tween_property(_sky_phrase_label, "scale", Vector2(1.0, 1.0), 0.10).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_sky_phrase_tween.chain().tween_interval(1.05)
+	_sky_phrase_tween.chain().set_parallel(true)
+	_sky_phrase_tween.tween_property(_sky_phrase_label, "position:y", base_y - 46.0, 0.36).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_sky_phrase_tween.tween_property(_sky_phrase_label, "modulate:a", 0.0, 0.36).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_sky_phrase_tween.chain().tween_callback(func() -> void:
+		_sky_phrase_label.visible = false
+	)
+
+
+func _hide_adrenaline_popups() -> void:
+	if _biome_tween != null and _biome_tween.is_valid():
+		_biome_tween.kill()
+	if _biome_panel != null:
+		_biome_panel.visible = false
+	if _near_miss_tween != null and _near_miss_tween.is_valid():
+		_near_miss_tween.kill()
+	if _near_miss_panel != null:
+		_near_miss_panel.visible = false
+	if _sky_phrase_tween != null and _sky_phrase_tween.is_valid():
+		_sky_phrase_tween.kill()
+	if _sky_phrase_label != null:
+		_sky_phrase_label.visible = false
+	if _fever_panel != null:
+		_fever_panel.visible = false
 
 
 func show_callout(phrase: String, accent_color: Color = Color("#F5C542")) -> void:
@@ -428,6 +689,14 @@ func _build_ui_hierarchy() -> void:
 	_root_control.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root_control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root_control)
+
+	# Full-screen non-blocking Fever golden border & perimeter speed-line overlay
+	_fever_overlay = FeverEffectsOverlay.new()
+	_fever_overlay.name = "FeverEffectsOverlay"
+	_fever_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_fever_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fever_overlay.visible = false
+	_root_control.add_child(_fever_overlay)
 
 	_build_menu_ui(safe_top)
 	_build_hud_ui(safe_top)
@@ -598,7 +867,7 @@ func _build_hud_ui(safe_top: float) -> void:
 	tl_vbox.add_child(_hud_score_label)
 
 	_hud_meta_label = Label.new()
-	_hud_meta_label.text = "0 m · 18 m/s · KITO #10"
+	_hud_meta_label.text = "0 m · 20 m/s · KITO #10"
 	_hud_meta_label.add_theme_font_size_override("font_size", 24)
 	_hud_meta_label.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 0.95))
 	tl_vbox.add_child(_hud_meta_label)
@@ -672,6 +941,104 @@ func _build_hud_ui(safe_top: float) -> void:
 	_powerup_bar.add_theme_stylebox_override("background", bg_bar)
 	_powerup_bar.add_theme_stylebox_override("fill", _powerup_fill_style)
 	pu_vbox.add_child(_powerup_bar)
+
+	# Top-right Fiebre Kaka's x2 progress / active pill (anchored cleanly below Pause button)
+	_fever_panel = PanelContainer.new()
+	_fever_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_fever_panel.offset_left = -350.0
+	_fever_panel.offset_right = -30.0
+	_fever_panel.offset_top = safe_top + 126.0
+	_fever_panel.offset_bottom = safe_top + 198.0
+	_fever_panel.visible = false
+	_fever_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fever_panel_style = _make_panel_style(Color(0.08, 0.09, 0.16, 0.86), Color("#F5C542"), 16, 16, 8)
+	_fever_panel.add_theme_stylebox_override("panel", _fever_panel_style)
+	_hud_root.add_child(_fever_panel)
+
+	var fv_vbox := VBoxContainer.new()
+	fv_vbox.add_theme_constant_override("separation", 5)
+	fv_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fever_panel.add_child(fv_vbox)
+
+	_fever_label = Label.new()
+	_fever_label.text = "FIEBRE KAKA'S x2"
+	_fever_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fever_label.add_theme_font_size_override("font_size", 22)
+	_fever_label.add_theme_color_override("font_color", Color("#FEF08A"))
+	fv_vbox.add_child(_fever_label)
+
+	_fever_bar = ProgressBar.new()
+	_fever_bar.min_value = 0.0
+	_fever_bar.max_value = 100.0
+	_fever_bar.value = 0.0
+	_fever_bar.show_percentage = false
+	_fever_bar.custom_minimum_size = Vector2(280.0, 14.0)
+
+	var fv_bg := StyleBoxFlat.new()
+	fv_bg.bg_color = Color(0.14, 0.18, 0.26, 0.90)
+	fv_bg.corner_radius_top_left = 7
+	fv_bg.corner_radius_top_right = 7
+	fv_bg.corner_radius_bottom_right = 7
+	fv_bg.corner_radius_bottom_left = 7
+
+	_fever_fill_style = StyleBoxFlat.new()
+	_fever_fill_style.bg_color = Color("#F5C542")
+	_fever_fill_style.corner_radius_top_left = 7
+	_fever_fill_style.corner_radius_top_right = 7
+	_fever_fill_style.corner_radius_bottom_right = 7
+	_fever_fill_style.corner_radius_bottom_left = 7
+
+	_fever_bar.add_theme_stylebox_override("background", fv_bg)
+	_fever_bar.add_theme_stylebox_override("fill", _fever_fill_style)
+	fv_vbox.add_child(_fever_bar)
+
+	# Upper HUD Biome transition announcement pill ("TÚNEL METRO", "PUENTE ELEVADO", "AVENIDA CENTRAL")
+	_biome_panel = PanelContainer.new()
+	_biome_panel.name = "BiomeBanner"
+	_biome_panel.visible = false
+	_biome_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_biome_panel_style = _make_panel_style(Color(0.05, 0.08, 0.15, 0.88), Color("#F5C542"), 18, 28, 10)
+	_biome_panel.add_theme_stylebox_override("panel", _biome_panel_style)
+	_hud_root.add_child(_biome_panel)
+
+	_biome_label = Label.new()
+	_biome_label.text = "AVENIDA CENTRAL"
+	_biome_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_biome_label.add_theme_font_size_override("font_size", 30)
+	_biome_label.add_theme_color_override("font_color", Color("#FDE047"))
+	_biome_label.add_theme_color_override("font_outline_color", Color(0.03, 0.05, 0.10, 0.96))
+	_biome_label.add_theme_constant_override("outline_size", 6)
+	_biome_panel.add_child(_biome_label)
+
+	# Near-Miss popup badge ("¡POR POCO! +25")
+	_near_miss_panel = PanelContainer.new()
+	_near_miss_panel.name = "NearMissBadge"
+	_near_miss_panel.visible = false
+	_near_miss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_near_miss_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.45, 0.10, 0.04, 0.92), Color("#FACC15"), 18, 26, 10))
+	_hud_root.add_child(_near_miss_panel)
+
+	_near_miss_label = Label.new()
+	_near_miss_label.text = "¡POR POCO! +25"
+	_near_miss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_near_miss_label.add_theme_font_size_override("font_size", 36)
+	_near_miss_label.add_theme_color_override("font_color", Color("#FEF08A"))
+	_near_miss_label.add_theme_color_override("font_outline_color", Color(0.18, 0.03, 0.02, 0.98))
+	_near_miss_label.add_theme_constant_override("outline_size", 8)
+	_near_miss_panel.add_child(_near_miss_label)
+
+	# Animated bouncy/tilted Los Kaka's Sky Phrase label (upper sky zone, non-intrusive)
+	_sky_phrase_label = Label.new()
+	_sky_phrase_label.name = "SkyPhraseLabel"
+	_sky_phrase_label.text = "¡DALE KAKA'S!"
+	_sky_phrase_label.visible = false
+	_sky_phrase_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sky_phrase_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sky_phrase_label.add_theme_font_size_override("font_size", 46)
+	_sky_phrase_label.add_theme_color_override("font_color", Color("#FDE047"))
+	_sky_phrase_label.add_theme_color_override("font_outline_color", Color(0.04, 0.07, 0.15, 0.98))
+	_sky_phrase_label.add_theme_constant_override("outline_size", 11)
+	_hud_root.add_child(_sky_phrase_label)
 
 
 func _build_pause_ui() -> void:
